@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2022"],
+    "types": ["node"]
+  },
+  "include": ["server", "src/game", "src/shared"],
+  "exclude": ["src/game/storage.ts", "src/**/*.test.ts"]
+}

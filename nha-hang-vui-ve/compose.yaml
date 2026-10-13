@@ -1,0 +1,42 @@
+services:
+  api:
+    build:
+      context: .
+      target: api
+    image: nha-hang-vui-ve-api:latest
+    restart: unless-stopped
+    environment:
+      # Đặt "true" khi chạy sau HTTPS để cookie phiên chỉ gửi qua kết nối mã hóa.
+      COOKIE_SECURE: "false"
+    volumes:
+      - game-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  web:
+    build:
+      context: .
+      target: web
+    image: nha-hang-vui-ve:latest
+    ports:
+      - "6001:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  # Tài khoản và tiến trình người chơi; giữ nguyên khi build lại hay xóa container.
+  game-data:
