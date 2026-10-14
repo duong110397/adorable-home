@@ -77,6 +77,7 @@ h2 {
 }
 
 .stat {
+  font-variant-numeric: tabular-nums;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -169,7 +170,7 @@ h2 {
   align-items: center;
   justify-content: space-around;
   gap: 8px;
-  height: clamp(54px, 9vw, 86px);
+  /* Tỉ lệ đặt từ JS theo số cột (style.aspectRatio); máy tính tính theo --tile. */
   min-width: 0;
   padding: 0 4%;
   background:
@@ -178,15 +179,26 @@ h2 {
 }
 
 .wall__window {
+  --sky: linear-gradient(#9ad7f5, #d7f0fb);
+  position: relative;
+  overflow: hidden;
   width: 16%;
   height: 58%;
-  background:
-    linear-gradient(90deg, transparent 47%, #fff 47% 53%, transparent 53%),
-    linear-gradient(transparent 47%, #fff 47% 53%, transparent 53%),
-    linear-gradient(#9ad7f5, #d7f0fb);
+  background: var(--sky);
   border: 4px solid #fff;
   border-radius: 6px 6px 2px 2px;
   box-shadow: 0 3px 0 #c48a4f;
+  transition: background 2s;
+}
+
+/* Khung kính vẽ đè lên mây. */
+.wall__window::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, transparent 47%, #fff 47% 53%, transparent 53%),
+    linear-gradient(transparent 47%, #fff 47% 53%, transparent 53%);
 }
 
 .wall__lamp {
@@ -296,6 +308,16 @@ h2 {
   overflow: visible;
 }
 
+/*
+ * Ô sàn luôn vuông tuyệt đối: nội dung (bát đĩa, bong bóng, ghế…) không được làm giãn ô,
+ * nếu không cả hàng gạch lệch đi và khung game nhảy kích thước.
+ */
+.tile {
+  min-width: 0;
+  min-height: 0;
+  contain: size;
+}
+
 .tile .art--overlay {
   position: absolute;
   inset: 4%;
@@ -327,12 +349,6 @@ h2 {
   background: rgb(255 255 255 / 0.92);
   border-radius: 999px;
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
-}
-
-.tile--attention .tile__hint {
-  color: #fff;
-  background: var(--warn);
-  animation: nudge 1.4s ease-in-out infinite;
 }
 
 .tile--dirty .tile__hint {
@@ -415,12 +431,6 @@ h2 {
   z-index: 2;
 }
 
-/* Khách ngồi ở ghế bên trái bàn (lệch ~0.3 ô), quay mặt vào bàn. */
-.agent--seated {
-  transform: translate(-100%, -78%) scale(0.85);
-  z-index: 1;
-}
-
 .agent__body {
   display: block;
   width: 100%;
@@ -457,14 +467,6 @@ h2 {
   background: #2a9d8f;
 }
 
-.agent__carry {
-  position: absolute;
-  top: 46%;
-  right: -28%;
-  font-size: clamp(0.65rem, 1.8vw, 1rem);
-  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.3));
-}
-
 .agent__bubble {
   position: absolute;
   bottom: 100%;
@@ -476,11 +478,6 @@ h2 {
   border: 1px solid #e6d5c3;
   border-radius: 999px;
   box-shadow: 0 2px 4px rgb(0 0 0 / 0.2);
-}
-
-.agent--impatient .agent__bubble {
-  border-color: var(--danger);
-  animation: shake 0.5s ease-in-out infinite;
 }
 
 .floater {
@@ -579,23 +576,6 @@ h2 {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .floater,
-  .agent--impatient .agent__bubble,
-  .agent--walking .agent__body,
-  .art-flame,
-  .art-steam,
-  .art-fish,
-  .art-paw,
-  .art-coin,
-  .tile--attention .tile__hint {
-    animation: none;
-  }
-
-  .agent {
-    transition: none;
-  }
-}
 
 /* ---------- Panel ---------- */
 .panel {
@@ -748,38 +728,6 @@ h2 {
   background: var(--danger);
 }
 
-/* ---------- Modal & toast ---------- */
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgb(0 0 0 / 0.4);
-}
-
-.modal {
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  width: min(440px, calc(100vw - 32px));
-  max-height: calc(100vh - 32px);
-  overflow: auto;
-  padding: 16px;
-  background: var(--surface);
-  border-radius: 16px;
-  box-shadow: 0 10px 40px rgb(0 0 0 / 0.3);
-  transform: translate(-50%, -50%);
-}
-
-.modal__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.modal__head h2 {
-  margin: 0 0 8px;
-}
-
 .toast {
   position: fixed;
   bottom: 16px;
@@ -889,4 +837,2295 @@ h2 {
 
 .field small {
   font-weight: 500;
+}
+
+/* ---------- Kéo thả đồ vật ---------- */
+.tile--movable {
+  cursor: grab;
+  /* Cho phép kéo bằng ngón tay mà không cuộn trang. */
+  touch-action: none;
+}
+
+.tile--drag-source > .art {
+  opacity: 0.3;
+}
+
+.tile--drop-ok {
+  box-shadow: inset 0 0 0 4px #2a9d8f;
+  background-color: rgb(42 157 143 / 0.28);
+}
+
+.tile--drop-bad {
+  box-shadow: inset 0 0 0 4px var(--danger);
+  background-color: rgb(208 87 79 / 0.25);
+}
+
+.drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 50;
+  pointer-events: none;
+  opacity: 0.92;
+  filter: drop-shadow(0 10px 10px rgb(0 0 0 / 0.35));
+}
+
+.drag-ghost .art {
+  width: 100%;
+  height: 100%;
+}
+
+body.is-dragging,
+body.is-dragging .tile {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.tile--blocked > .art {
+  filter: grayscale(0.6);
+}
+
+.tile__warn {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  font-size: clamp(0.65rem, 1.6vw, 0.95rem);
+  animation: nudge-warn 1.4s ease-in-out infinite;
+}
+
+@keyframes nudge-warn {
+  50% {
+    transform: scale(1.15);
+  }
+}
+
+
+/* ---------- Order ---------- */
+.card--urgent {
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+
+.hint {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  font-size: 0.88rem;
+  background: color-mix(in srgb, var(--warn) 22%, var(--surface));
+  border-radius: 10px;
+}
+
+/* Món đã nấu xong để trên bếp, chờ phục vụ ra lấy. */
+/* Góc trên bên trái: phía dưới bếp thường bị đầu bếp đứng che. */
+.tile__ready {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  z-index: 1;
+  padding: 0 4px;
+  font-size: clamp(0.6rem, 1.5vw, 0.85rem);
+  white-space: nowrap;
+  background: #fff;
+  border: 2px solid #2a9d8f;
+  border-radius: 999px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+  animation: bob 0.9s ease-in-out infinite alternate;
+}
+
+/* ---------- Bếp: đầu bếp đứng phía sau bếp, cùng một ô ---------- */
+.tile--stove > .art {
+  position: relative;
+  z-index: 1;
+}
+
+.stove__chef {
+  position: absolute;
+  bottom: 34%;
+  left: 50%;
+  z-index: 0;
+  width: 56%;
+  line-height: 0;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.stove__chef .art {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.stove__name,
+.tile__slow {
+  position: absolute;
+  bottom: 1px;
+  left: 50%;
+  z-index: 2;
+  padding: 0 5px;
+  font-size: clamp(0.45rem, 1.1vw, 0.62rem);
+  font-weight: 800;
+  white-space: nowrap;
+  border-radius: 999px;
+  transform: translateX(-50%);
+}
+
+.stove__name {
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+
+.tile__slow {
+  color: #5b3b00;
+  background: #ffe08a;
+}
+
+.tile--stove .progress {
+  bottom: 14px;
+  z-index: 2;
+}
+
+.tile--stove .tile__badge,
+.tile--stove .tile__ready {
+  z-index: 3;
+}
+
+/* =====================================================================
+   Hoạt hình
+   ===================================================================== */
+
+/* Tiến độ nấu lấy từ biến CSS --progress đặt trên ô bếp. */
+.progress > span {
+  width: calc(var(--progress, 0) * 1%);
+  transition: width 0.1s linear;
+}
+
+/* ---------- Nhân vật: từng bộ phận ---------- */
+.art--character .c-leg,
+.art--character .c-arm,
+.art--character .c-body,
+.art--character .c-eyes,
+.art--character .c-mouth {
+  transform-box: fill-box;
+}
+
+.c-leg,
+.c-arm {
+  transform-origin: 50% 0;
+}
+
+.c-eyes {
+  transform-origin: 50% 50%;
+  animation: blink 4.2s infinite;
+  animation-delay: var(--blink-delay, 0s);
+}
+
+.c-body {
+  animation: breathe 2.8s ease-in-out infinite;
+}
+
+.agent--walking .c-leg--l {
+  animation: leg-swing 0.36s ease-in-out infinite alternate;
+}
+
+.agent--walking .c-leg--r {
+  animation: leg-swing 0.36s ease-in-out infinite alternate-reverse;
+}
+
+.agent--walking .c-arm--l {
+  animation: arm-swing 0.36s ease-in-out infinite alternate-reverse;
+}
+
+.agent--walking .c-arm--r {
+  animation: arm-swing 0.36s ease-in-out infinite alternate;
+}
+
+/* Phục vụ bưng món (hình riêng waiterCarryArt): khay nhún nhẹ, hơi nóng bốc lên. */
+.art--character .c-tray {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: tray-balance 0.36s ease-in-out infinite alternate;
+}
+
+.art--character .c-steam {
+  animation: dish-steam 1.4s ease-out infinite;
+}
+
+@keyframes tray-balance {
+  to {
+    transform: translateY(-0.6px) rotate(-1.5deg);
+  }
+}
+
+@keyframes dish-steam {
+  from {
+    opacity: 0.9;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+/* Dọn bàn: đứng gọn trong ô bàn, lùi ra sau bàn (không đè lên mặt bàn). */
+.agent.agent--cleaning {
+  transform: translate(-50%, -104%) scale(0.8);
+  z-index: 1;
+}
+
+/* Phục vụ lau bàn: hai tay lau vào phía mặt bàn, không vung ra ngoài ô. */
+.agent.agent--cleaning .c-arm--r {
+  animation: wipe 0.4s ease-in-out infinite alternate;
+}
+
+.agent.agent--cleaning .c-arm--l {
+  animation: wipe-left 0.4s ease-in-out infinite alternate-reverse;
+}
+
+/* Khách vui: tim bay lên. Khách bực: bốc khói. */
+.agent__hearts {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  pointer-events: none;
+}
+
+.agent__hearts i {
+  position: absolute;
+  left: 0;
+  font-size: clamp(0.55rem, 1.4vw, 0.8rem);
+  font-style: normal;
+  opacity: 0;
+  animation: heart-rise 1.5s ease-out infinite;
+}
+
+.agent__hearts i:nth-child(2) {
+  left: 10px;
+  animation-delay: 0.5s;
+}
+
+.agent__hearts i:nth-child(3) {
+  left: -10px;
+  animation-delay: 1s;
+}
+
+.agent__fume {
+  position: absolute;
+  top: -4px;
+  right: -8px;
+  font-size: clamp(0.6rem, 1.5vw, 0.85rem);
+  animation: fume 0.4s ease-in-out infinite alternate;
+}
+
+/* ---------- Bếp ---------- */
+.tile--cooking .stove__chef {
+  animation: chef-bob 0.5s ease-in-out infinite alternate;
+}
+
+.tile--cooking .stove__chef .c-arm--r {
+  animation: stir 0.5s ease-in-out infinite alternate;
+}
+
+.tile--cooking .stove__chef .c-arm--l {
+  animation: stir-left 0.5s ease-in-out infinite alternate;
+}
+
+.tile--cooking .art-pan {
+  transform-box: fill-box;
+  transform-origin: 15% 60%;
+  animation: pan-toss 0.6s ease-in-out infinite;
+}
+
+.steam {
+  position: absolute;
+  top: 2%;
+  left: 28%;
+  z-index: 2;
+  width: 44%;
+  height: 40%;
+  pointer-events: none;
+}
+
+.steam i {
+  position: absolute;
+  bottom: 0;
+  width: 9px;
+  height: 9px;
+  background: rgb(255 255 255 / 0.8);
+  border-radius: 50%;
+  filter: blur(1px);
+  opacity: 0;
+  animation: steam-rise 1.8s ease-out infinite;
+}
+
+.steam i:nth-child(1) {
+  left: 10%;
+}
+
+.steam i:nth-child(2) {
+  left: 45%;
+  animation-delay: 0.6s;
+}
+
+.steam i:nth-child(3) {
+  left: 78%;
+  animation-delay: 1.2s;
+}
+
+/* Món vừa nấu xong nảy lên rồi lắc lư chờ phục vụ. */
+.tile__ready {
+  animation:
+    pop-in 0.4s cubic-bezier(0.2, 1.6, 0.4, 1),
+    bob 0.9s 0.4s ease-in-out infinite alternate;
+}
+
+/* ---------- Đồ trang trí ---------- */
+.art-sway {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: sway 3.2s ease-in-out infinite alternate;
+}
+
+.art-note {
+  opacity: 0;
+  animation: note-rise 2.6s ease-out infinite;
+}
+
+.art-note--late {
+  animation-delay: 1.3s;
+}
+
+.tile--movable > .art {
+  transition: translate 0.15s ease-out;
+}
+
+.tile--movable:hover > .art {
+  translate: 0 -3px;
+}
+
+/* ---------- Tường, cửa sổ, đèn, ngày đêm ---------- */
+.wall__lamp {
+  transform-origin: 50% -20px;
+  animation: lamp-sway 4s ease-in-out infinite alternate;
+}
+
+.wall__lamp:nth-of-type(4) {
+  animation-delay: -2s;
+}
+
+.wall__cloud {
+  position: absolute;
+  top: 16%;
+  left: -45%;
+  width: 38%;
+  height: 22%;
+  background: #fff;
+  border-radius: 999px;
+  opacity: 0.9;
+  box-shadow:
+    6px -4px 0 1px #fff,
+    -5px -2px 0 0 #fff;
+  animation: cloud-drift 16s linear infinite;
+}
+
+.wall__cloud--slow {
+  top: 52%;
+  width: 30%;
+  height: 18%;
+  animation-duration: 26s;
+  animation-delay: -11s;
+}
+
+.scene[data-time='evening'] .wall__window {
+  --sky: linear-gradient(#ff8f6b, #ffd3a5);
+}
+
+.scene[data-time='night'] .wall__window {
+  --sky:
+    radial-gradient(circle at 72% 28%, #fff7d1 0 9%, transparent 10%),
+    radial-gradient(1px 1px at 20% 30%, #fff 50%, transparent 100%),
+    radial-gradient(1px 1px at 40% 70%, #fff 50%, transparent 100%),
+    radial-gradient(1.5px 1.5px at 85% 75%, #fff 50%, transparent 100%),
+    radial-gradient(1px 1px at 55% 15%, #fff 50%, transparent 100%),
+    linear-gradient(#0b1d3a, #24345f);
+}
+
+.scene[data-time='night'] .wall__cloud {
+  opacity: 0.18;
+}
+
+.scene[data-time='evening'] .wall__lamp {
+  box-shadow: 0 8px 24px 9px rgb(255 209 102 / 0.65);
+}
+
+.scene[data-time='night'] .wall__lamp {
+  background: #ffe8a3;
+  box-shadow: 0 10px 32px 14px rgb(255 209 102 / 0.8);
+}
+
+/* Trời tối dần thì phủ dần một lớp tối nhẹ lên sàn; lúc hoàng hôn/bình minh phủ ráng cam. */
+.floor__stage::before,
+.floor__stage::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  transition: opacity 1s;
+}
+
+.floor__stage::before {
+  background: rgb(255 140 70 / 0.14);
+  opacity: var(--glow, 0);
+}
+
+.floor__stage::after {
+  background: radial-gradient(ellipse at 50% 0%, rgb(255 214 140 / 0.1), rgb(16 22 58 / 0.18));
+  opacity: var(--darkness, 0);
+}
+
+/* ---------- Tiền, pháo giấy, thông báo ---------- */
+.coin-icon {
+  display: inline-block;
+  animation: coin-wobble 3s ease-in-out infinite;
+}
+
+.floater__coin {
+  display: inline-block;
+  animation: coin-spin 0.6s linear infinite;
+}
+
+.flying-coin {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 60;
+  margin: -0.65rem 0 0 -0.65rem;
+  font-size: 1.3rem;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 2px rgb(0 0 0 / 0.3));
+}
+
+.confetti {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 60;
+  width: 8px;
+  height: 12px;
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.toast {
+  animation: toast-in 0.35s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+
+/* ---------- Keyframes ---------- */
+@keyframes blink {
+  0%,
+  93%,
+  100% {
+    transform: scaleY(1);
+  }
+  96% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes breathe {
+  50% {
+    transform: translateY(0.6px);
+  }
+}
+
+@keyframes leg-swing {
+  from {
+    transform: rotate(-18deg);
+  }
+  to {
+    transform: rotate(18deg);
+  }
+}
+
+@keyframes arm-swing {
+  from {
+    transform: rotate(-24deg);
+  }
+  to {
+    transform: rotate(24deg);
+  }
+}
+
+@keyframes wipe {
+  from {
+    transform: rotate(12deg);
+  }
+  to {
+    transform: rotate(42deg);
+  }
+}
+
+@keyframes wipe-left {
+  from {
+    transform: rotate(-12deg);
+  }
+  to {
+    transform: rotate(-42deg);
+  }
+}
+
+/* Tay phải xoay chiều kim đồng hồ để đưa vào miệng (không vung ra ngoài). */
+@keyframes eat {
+  0%,
+  100% {
+    transform: rotate(10deg);
+  }
+  45%,
+  60% {
+    transform: rotate(145deg);
+  }
+}
+
+@keyframes chew {
+  to {
+    transform: scaleY(1.8);
+  }
+}
+
+@keyframes bubble-float {
+  50% {
+    translate: 0 -3px;
+  }
+}
+
+@keyframes heart-rise {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(0.6);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-26px) scale(1.1);
+  }
+}
+
+@keyframes fume {
+  from {
+    transform: scale(0.8) rotate(-10deg);
+  }
+  to {
+    transform: scale(1.2) rotate(10deg);
+  }
+}
+
+@keyframes chef-bob {
+  to {
+    translate: 0 -1.5px;
+  }
+}
+
+@keyframes stir {
+  from {
+    transform: rotate(-30deg);
+  }
+  to {
+    transform: rotate(-80deg);
+  }
+}
+
+@keyframes stir-left {
+  from {
+    transform: rotate(10deg);
+  }
+  to {
+    transform: rotate(30deg);
+  }
+}
+
+@keyframes pan-toss {
+  0%,
+  100% {
+    transform: rotate(0deg) translateY(0);
+  }
+  40% {
+    transform: rotate(-8deg) translateY(-2px);
+  }
+}
+
+@keyframes steam-rise {
+  from {
+    opacity: 0.9;
+    transform: translateY(0) scale(0.5);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-30px) scale(1.7);
+  }
+}
+
+@keyframes pop-in {
+  from {
+    transform: scale(0);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+@keyframes sway {
+  from {
+    transform: rotate(-3deg);
+  }
+  to {
+    transform: rotate(3deg);
+  }
+}
+
+@keyframes note-rise {
+  0% {
+    opacity: 0;
+    transform: translate(0, 6px);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(5px, -10px);
+  }
+}
+
+@keyframes lamp-sway {
+  from {
+    rotate: -4deg;
+  }
+  to {
+    rotate: 4deg;
+  }
+}
+
+@keyframes cloud-drift {
+  to {
+    left: 110%;
+  }
+}
+
+@keyframes coin-wobble {
+  0%,
+  80%,
+  100% {
+    transform: rotate(0deg);
+  }
+  88% {
+    transform: rotate(-14deg);
+  }
+  94% {
+    transform: rotate(10deg);
+  }
+}
+
+@keyframes coin-spin {
+  to {
+    transform: rotateY(360deg);
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 24px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+/* =====================================================================
+   Đường phố bên ngoài
+   ===================================================================== */
+/* ---------- Biển hiệu (người chơi tự đặt) ---------- */
+.shop-sign {
+  --sign-bg: #c0392b;
+  --sign-edge: #f6c453;
+  --sign-ink: #fff7e6;
+  position: absolute;
+  top: 6%;
+  left: var(--x, 50%);
+  z-index: 4;
+  max-width: 46%;
+  transform: translateX(-50%);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  transition: transform 0.15s;
+}
+
+.shop-sign[data-color='green'] {
+  --sign-bg: #1f7a6e;
+}
+
+.shop-sign[data-color='blue'] {
+  --sign-bg: #1d4ed8;
+}
+
+.shop-sign[data-color='purple'] {
+  --sign-bg: #6d28d9;
+}
+
+.shop-sign[data-color='orange'] {
+  --sign-bg: #ea580c;
+}
+
+.shop-sign[data-color='black'] {
+  --sign-bg: #1f2937;
+  --sign-ink: #ffd166;
+}
+
+.shop-sign:hover {
+  transform: translateX(-50%) translateY(-2px);
+}
+
+.shop-sign:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 12px;
+}
+
+.shop-sign--dragging {
+  cursor: grabbing;
+  transform: translateX(-50%) scale(1.06);
+  transition: none;
+}
+
+.shop-sign__board {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 14px;
+  overflow: hidden;
+  font-size: clamp(0.6rem, 1.7vw, 1.05rem);
+  font-weight: 900;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--sign-ink);
+  background: var(--sign-bg);
+  border: 3px solid var(--sign-edge);
+  border-radius: 10px;
+  box-shadow:
+    0 4px 0 rgb(0 0 0 / 0.3),
+    inset 0 0 0 2px rgb(255 255 255 / 0.15);
+  /* Hàng bóng đèn quanh biển. */
+  outline: 3px dotted #ffe08a;
+  outline-offset: -7px;
+  animation: bulbs 1.4s steps(2) infinite;
+}
+
+.shop-sign__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shop-sign__chain {
+  position: absolute;
+  top: -40%;
+  left: 18%;
+  right: 18%;
+  height: 40%;
+  border-right: 2px solid #5d4037;
+  border-left: 2px solid #5d4037;
+}
+
+/* ---------- Vỉa hè ---------- */
+.sidewalk {
+  position: relative;
+  z-index: 2;
+  background:
+    linear-gradient(90deg, rgb(0 0 0 / 0.07) 1px, transparent 1px) 0 0 / 5% 100%,
+    linear-gradient(rgb(0 0 0 / 0.07) 1px, transparent 1px) 0 0 / 100% 50%,
+    linear-gradient(#e2ddd3, #cfc8bc);
+  border-bottom: 5px solid #9e9e9e;
+}
+
+.street-decor {
+  position: absolute;
+  bottom: 22%;
+  z-index: 1;
+  width: calc(var(--u, 40px) * 0.9);
+  line-height: 0;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.street-decor .art {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.street-decor--lamp {
+  width: calc(var(--u, 40px) * 0.42);
+}
+
+.street-decor--bench {
+  bottom: 30%;
+  width: calc(var(--u, 40px) * 1.05);
+}
+
+.street__walkers {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.walker {
+  position: absolute;
+  bottom: var(--lane, 10%);
+  left: -5%;
+  width: 3.4%;
+  line-height: 0;
+  animation: walk-east linear forwards;
+}
+
+.walker--west {
+  left: 103%;
+  animation-name: walk-west;
+}
+
+.walker .agent__body .art {
+  width: 100%;
+  height: auto;
+}
+
+/* ---------- Lòng đường ---------- */
+.road {
+  position: relative;
+  background:
+    linear-gradient(90deg, #f5f5f5 0 50%, transparent 50%) 0 50% / 6% 3px repeat-x,
+    linear-gradient(#4a4e54, #3c4046);
+}
+
+.road__lane {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 50%;
+}
+
+.road__lane--east {
+  top: 0;
+}
+
+.road__lane--west {
+  bottom: 0;
+}
+
+.vehicle {
+  position: absolute;
+  bottom: 8%;
+  left: -12%;
+  width: 9%;
+  line-height: 0;
+  animation: drive-east linear forwards;
+}
+
+.vehicle--scooter {
+  width: 5.2%;
+}
+
+.road__lane--west .vehicle {
+  left: 105%;
+  animation-name: drive-west;
+}
+
+.road__lane--west .vehicle .art {
+  transform: scaleX(-1);
+}
+
+.vehicle .art {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.vehicle__beam {
+  opacity: 0;
+  transition: opacity 1s;
+}
+
+/* ---------- Ngày / đêm ngoài phố ---------- */
+.ext__street::before,
+.ext__street::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.ext__street::before {
+  background: rgb(255 140 80 / 0.16);
+  opacity: var(--glow, 0);
+}
+
+.ext__street::after {
+  background: rgb(10 16 48 / 0.4);
+  opacity: var(--darkness, 0);
+}
+
+/* Đèn đường, đèn xe, biển hiệu sáng lên trên lớp tối. */
+.scene[data-time='night'] .street-decor--lamp,
+.scene[data-time='night'] .shop-sign,
+.scene[data-time='night'] .vehicle {
+  z-index: 6;
+}
+
+.scene[data-time='night'] .vehicle__beam {
+  opacity: 0.45;
+}
+
+.scene[data-time='night'] .lamp-bulb {
+  filter: drop-shadow(0 0 4px #ffe08a) drop-shadow(0 0 10px #ffd166);
+}
+
+.scene[data-time='night'] .street-decor--lamp::after {
+  content: '';
+  position: absolute;
+  bottom: -18%;
+  left: 50%;
+  width: 380%;
+  height: 40%;
+  background: radial-gradient(ellipse, rgb(255 214 120 / 0.45), transparent 70%);
+  transform: translateX(-50%);
+}
+
+.scene[data-time='night'] .shop-sign__board {
+  box-shadow:
+    0 4px 0 rgb(0 0 0 / 0.3),
+    0 0 18px 4px rgb(255 209 102 / 0.55);
+}
+
+/* ---------- Hộp sửa biển hiệu ---------- */
+.sign-editor {
+  width: min(460px, calc(100vw - 32px));
+  padding: 18px;
+  color: var(--text);
+  background: var(--surface);
+  border: none;
+  border-radius: 16px;
+  box-shadow: 0 16px 50px rgb(0 0 0 / 0.4);
+}
+
+.sign-editor::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+
+.sign-editor__form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sign-editor__form h2 {
+  margin: 0;
+}
+
+.sign-editor__preview {
+  display: grid;
+  place-items: center;
+  min-height: 64px;
+  padding: 14px;
+  background: repeating-linear-gradient(90deg, #d62828 0 24px, #fff6e8 24px 48px);
+  border-radius: 12px;
+}
+
+.shop-sign--preview {
+  position: static;
+  max-width: 100%;
+  transform: none;
+  cursor: default;
+}
+
+.shop-sign--preview:hover {
+  transform: none;
+}
+
+.sign-editor__group {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.sign-editor__group legend {
+  margin-bottom: 6px;
+  font-weight: 700;
+}
+
+.swatches,
+.icon-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.swatch {
+  --sign-bg: #c0392b;
+  width: 32px;
+  height: 32px;
+  background: var(--sign-bg);
+  border: 3px solid #f6c453;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.swatch[data-color='green'] {
+  --sign-bg: #1f7a6e;
+}
+
+.swatch[data-color='blue'] {
+  --sign-bg: #1d4ed8;
+}
+
+.swatch[data-color='purple'] {
+  --sign-bg: #6d28d9;
+}
+
+.swatch[data-color='orange'] {
+  --sign-bg: #ea580c;
+}
+
+.swatch[data-color='black'] {
+  --sign-bg: #1f2937;
+}
+
+.swatch:has(input:checked),
+.icon-choice:has(input:checked) {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.swatch:has(input:focus-visible),
+.icon-choice:has(input:focus-visible) {
+  outline: 3px dashed var(--accent);
+  outline-offset: 2px;
+}
+
+.swatch input,
+.icon-choice input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.icon-choice {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  font-size: 1.3rem;
+  background: var(--surface-2);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@keyframes walk-east {
+  to {
+    left: 103%;
+  }
+}
+
+@keyframes walk-west {
+  to {
+    left: -5%;
+  }
+}
+
+@keyframes drive-east {
+  to {
+    left: 105%;
+  }
+}
+
+@keyframes drive-west {
+  to {
+    left: -12%;
+  }
+}
+
+@keyframes bulbs {
+  50% {
+    outline-color: #fff7c2;
+  }
+}
+
+/* =====================================================================
+   Ngoại cảnh: bầu trời, mặt trời/mặt trăng, mây, nhà phố, mái nhà hàng
+   Vị trí và độ tối lấy từ biến CSS do daynight.ts tính (--sun-x, --darkness…).
+   ===================================================================== */
+.sky {
+  position: relative;
+  overflow: hidden;
+}
+
+.sky__layer {
+  position: absolute;
+  inset: 0;
+}
+
+.sky__layer--day {
+  background: linear-gradient(#5fb8f0, #a9dcf7 60%, #e3f4fd);
+}
+
+.sky__layer--glow {
+  background: linear-gradient(#4b3f7a, #e66a5a 50%, #ffc078 85%);
+  opacity: var(--glow, 0);
+}
+
+.sky__layer--night {
+  background: linear-gradient(#060f26, #14224a 65%, #26386a);
+  opacity: var(--darkness, 0);
+}
+
+.sky__stars {
+  position: absolute;
+  inset: 0 0 30% 0;
+  background:
+    radial-gradient(1.5px 1.5px at 8% 20%, #fff 50%, transparent 100%),
+    radial-gradient(1px 1px at 18% 55%, #fff 50%, transparent 100%),
+    radial-gradient(1.5px 1.5px at 27% 12%, #fff 50%, transparent 100%),
+    radial-gradient(1px 1px at 36% 40%, #fff 50%, transparent 100%),
+    radial-gradient(2px 2px at 47% 18%, #fff 50%, transparent 100%),
+    radial-gradient(1px 1px at 58% 50%, #fff 50%, transparent 100%),
+    radial-gradient(1.5px 1.5px at 66% 8%, #fff 50%, transparent 100%),
+    radial-gradient(1px 1px at 77% 35%, #fff 50%, transparent 100%),
+    radial-gradient(2px 2px at 86% 15%, #fff 50%, transparent 100%),
+    radial-gradient(1px 1px at 94% 48%, #fff 50%, transparent 100%);
+  opacity: var(--darkness, 0);
+  animation: twinkle 3s ease-in-out infinite alternate;
+}
+
+/* Mặt trời đi theo vòng cung (vị trí cập nhật mỗi tick, CSS làm mượt). */
+.sky__sun,
+.sky__moon {
+  position: absolute;
+  top: var(--sun-y, 140%);
+  left: var(--sun-x, 50%);
+  z-index: 1;
+  transform: translate(-50%, -50%);
+  transition:
+    top 0.4s linear,
+    left 0.4s linear;
+}
+
+.sky__sun {
+  width: clamp(28px, 7%, 64px);
+  aspect-ratio: 1;
+  background: radial-gradient(circle, #fffbe0 0 30%, #ffd166 60%, #ffb703);
+  border-radius: 50%;
+  box-shadow:
+    0 0 24px 8px rgb(255 209 102 / 0.7),
+    0 0 60px 24px rgb(255 183 3 / 0.3);
+}
+
+.sky__rays {
+  position: absolute;
+  inset: -45%;
+  background: repeating-conic-gradient(rgb(255 220 120 / 0.35) 0 8deg, transparent 8deg 24deg);
+  border-radius: 50%;
+  mask: radial-gradient(circle, transparent 38%, #000 40%, transparent 72%);
+  animation: rays-spin 24s linear infinite;
+}
+
+/* Trăng lưỡi liềm (đổ bóng inset lên hình tròn trong suốt). */
+.sky__moon {
+  top: var(--moon-y, 140%);
+  left: var(--moon-x, 50%);
+  width: 2em;
+  height: 2em;
+  font-size: clamp(12px, 2.4vw, 22px);
+  border-radius: 50%;
+  box-shadow: inset -0.62em 0.22em 0 0 #fdf3c6;
+  filter: drop-shadow(0 0 10px rgb(253 243 198 / 0.65));
+  rotate: -20deg;
+}
+
+.sky-cloud {
+  position: absolute;
+  top: var(--top);
+  left: -25%;
+  z-index: 2;
+  width: calc(15% * var(--size, 1));
+  aspect-ratio: 3 / 1;
+  background: #fff;
+  border-radius: 999px;
+  opacity: calc(0.95 - var(--darkness, 0) * 0.55);
+  filter: brightness(calc(1 - var(--darkness, 0) * 0.55));
+  animation: sky-drift var(--speed, 90s) linear infinite;
+  animation-delay: var(--delay, 0s);
+}
+
+.sky-cloud::before,
+.sky-cloud::after {
+  content: '';
+  position: absolute;
+  background: inherit;
+  border-radius: 50%;
+}
+
+.sky-cloud::before {
+  top: -55%;
+  left: 18%;
+  width: 38%;
+  aspect-ratio: 1;
+}
+
+.sky-cloud::after {
+  top: -35%;
+  left: 48%;
+  width: 30%;
+  aspect-ratio: 1;
+}
+
+.skyline {
+  position: absolute;
+  bottom: 16%;
+  left: 0;
+  z-index: 3;
+  width: 100%;
+  height: 46%;
+}
+
+.skyline--buildings {
+  opacity: 0.9;
+  filter: brightness(calc(1 - var(--darkness, 0) * 0.55)) saturate(calc(1 - var(--darkness, 0) * 0.4));
+}
+
+.skyline__lit {
+  fill: #ffe08a;
+  opacity: var(--darkness, 0);
+}
+
+.skyline__dark {
+  fill: rgb(20 30 50 / 0.25);
+}
+
+.roof__chimney {
+  position: absolute;
+  right: 16%;
+  bottom: 90%;
+  width: 3.2%;
+  height: 130%;
+  background: repeating-linear-gradient(#8d3b22 0 6px, #7a321d 6px 8px);
+  border-top: 4px solid #5d2716;
+}
+
+.roof__chimney i {
+  position: absolute;
+  bottom: 100%;
+  left: 20%;
+  width: 60%;
+  aspect-ratio: 1;
+  background: rgb(230 230 235 / 0.8);
+  border-radius: 50%;
+  opacity: 0;
+  animation: chimney-smoke 3.6s ease-out infinite;
+}
+
+.roof__chimney i:nth-child(2) {
+  animation-delay: 1.2s;
+}
+
+.roof__chimney i:nth-child(3) {
+  animation-delay: 2.4s;
+}
+
+.floor__wall {
+  filter: brightness(calc(1 - var(--darkness, 0) * 0.22));
+}
+
+.stat--sky small {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+@keyframes twinkle {
+  to {
+    filter: brightness(1.6);
+  }
+}
+
+@keyframes rays-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+
+@keyframes sky-drift {
+  to {
+    left: 110%;
+  }
+}
+
+@keyframes chimney-smoke {
+  0% {
+    opacity: 0.8;
+    transform: translate(0, 0) scale(0.6);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-60%, -320%) scale(2.2);
+  }
+}
+
+/* =====================================================================
+   Hai chế độ xem: Nội thất (#floor) và Ngoại thất (#exterior)
+   ===================================================================== */
+.scene {
+  position: relative;
+  min-width: 0;
+}
+
+.scene[data-view='interior'] #exterior,
+.scene[data-view='exterior'] #floor {
+  display: none;
+}
+
+.floor {
+  margin-inline: auto;
+}
+
+.view-switch {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  box-shadow: var(--shadow);
+}
+
+.view-switch__btn {
+  padding: 6px 12px;
+  font: inherit;
+  font-weight: 800;
+  color: var(--text);
+  white-space: nowrap;
+  background: transparent;
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.view-switch__btn[aria-pressed='true'] {
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+
+.link-btn {
+  padding: 0;
+  font: inherit;
+  font-weight: 800;
+  color: var(--accent);
+  text-decoration: underline;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+@media (min-width: 861px) {
+  html,
+  body {
+    height: 100%;
+  }
+
+  body:has(#app:not([hidden])) {
+    overflow: hidden;
+  }
+
+  #app {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: none;
+    height: 100dvh;
+    padding: 10px 14px;
+  }
+
+  /* Giữ chỗ cố định cho thanh chế độ: hiện/ẩn không làm khung game co giãn. */
+  .modebar,
+  .modebar:empty {
+    display: flex;
+    flex-wrap: nowrap;
+    height: 46px;
+    margin-top: 0;
+    padding: 0 14px;
+    overflow: hidden;
+  }
+
+  .modebar:empty {
+    visibility: hidden;
+  }
+
+  .modebar > span {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .modebar > .btn {
+    flex: none;
+  }
+
+  /*
+   * Thanh trên cùng luôn đúng 2 hàng (tên game + chuyển cảnh, rồi các chỉ số) để chiều cao
+   * không đổi khi số xu/XP dài ra; hàng chỉ số cuộn ngang nếu màn hình hẹp.
+   */
+  .topbar {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 8px 12px;
+  }
+
+  .topbar .view-switch {
+    justify-self: end;
+  }
+
+  .stats {
+    grid-column: 1 / -1;
+    flex-wrap: nowrap;
+    min-width: 0;
+    padding-bottom: 2px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .stat,
+  .stats .btn {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .layout {
+    flex: 1;
+    min-height: 0;
+    margin-top: 0;
+    align-items: stretch;
+  }
+
+  /* Khung đo kích thước để cảnh co giãn theo cả chiều ngang lẫn chiều dọc. */
+  .scene {
+    display: grid;
+    place-items: center;
+    min-height: 0;
+    container-type: size;
+  }
+
+  /* Nội thất phóng to hết cỡ: ô vuông lớn nhất mà cả sàn (+ tường cao 0.85 ô) vẫn vừa khung. */
+  .floor {
+    --tile: min(calc((100cqw - 12px) / var(--cols)), calc((100cqh - 12px) / (var(--rows) + 0.85)));
+    width: calc(var(--tile) * var(--cols) + 12px);
+  }
+
+  .floor__wall {
+    height: calc(var(--tile) * 0.85);
+  }
+
+  .panel {
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+  }
+}
+
+/* ---------- Ngoại thất ---------- */
+/*
+ * --u: một "đơn vị" bằng bề rộng một cột mặt tiền. Cảnh cao 9.5u (trời ≥ 2.5u, tòa nhà 4.2u,
+ * phố 3u), rộng = mặt tiền + 2u mỗi bên cho cây và nhà hàng xóm.
+ */
+.ext {
+  --u: calc((100vw - 48px) / (var(--ecols, 10) + 2));
+  --bw: calc(var(--u) * var(--ecols, 10));
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 14px;
+}
+
+@media (min-width: 861px) {
+  .ext {
+    --u: min(100cqw / (var(--ecols, 10) + 4), 100cqh / 9.5);
+    width: 100%;
+    height: 100%;
+  }
+}
+
+.ext__sky {
+  flex: 1 1 auto;
+  min-height: calc(var(--u) * 2.5);
+}
+
+.ext__row {
+  position: relative;
+  flex: none;
+  height: calc(var(--u) * 4.2);
+  /* Nhà hàng xóm hai bên. */
+  background-color: color-mix(in srgb, #b79a7c, #1b1530 calc(var(--darkness, 0) * 60%));
+  background-image:
+    linear-gradient(90deg, rgb(0 0 0 / 0.14) 2px, transparent 2px),
+    linear-gradient(rgb(0 0 0 / 0.14) 2px, transparent 2px),
+    linear-gradient(transparent 70%, rgb(0 0 0 / 0.12) 70%);
+  background-size:
+    calc(var(--u) * 1.6) 100%,
+    100% calc(var(--u) * 1.05),
+    100% 100%;
+}
+
+.ext__side-tree {
+  position: absolute;
+  bottom: 0;
+  z-index: 2;
+  width: calc(var(--u) * 1.15);
+  line-height: 0;
+  filter: brightness(calc(1 - var(--darkness, 0) * 0.5));
+}
+
+.ext__side-tree .art {
+  width: 100%;
+  height: auto;
+}
+
+.ext__side-tree--l {
+  left: calc(50% - var(--bw) / 2 - var(--u) * 1.35);
+}
+
+.ext__side-tree--r {
+  left: calc(50% + var(--bw) / 2 + var(--u) * 0.2);
+}
+
+.ext-building {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: var(--bw);
+  height: 100%;
+  transform: translateX(-50%);
+  filter: drop-shadow(0 0 12px rgb(0 0 0 / 0.35));
+}
+
+.ext-roof {
+  position: relative;
+  flex: none;
+  height: var(--u);
+}
+
+/* Mái ngói dốc hai bên. */
+.ext-roof::before {
+  content: '';
+  position: absolute;
+  inset: 0 -3%;
+  background:
+    linear-gradient(transparent 78%, #6d2f1b 78%),
+    repeating-linear-gradient(90deg, #c2552f 0 calc(var(--u) * 0.32), #a6452a calc(var(--u) * 0.32) calc(var(--u) * 0.35)),
+    linear-gradient(#d0653b, #b14b2c);
+  clip-path: polygon(4% 0, 96% 0, 100% 100%, 0 100%);
+  filter: brightness(calc(1 - var(--darkness, 0) * 0.45));
+}
+
+.ext-roof .roof__chimney {
+  right: 12%;
+  bottom: 70%;
+  width: calc(var(--u) * 0.45);
+  height: var(--u);
+}
+
+.ext-facade {
+  position: relative;
+  display: grid;
+  flex: 1;
+  grid-template-rows: 1fr calc(var(--u) * 0.5) calc(var(--u) * 1.75);
+  background:
+    repeating-linear-gradient(90deg, transparent 0 calc(var(--u) - 2px), rgb(0 0 0 / 0.05) calc(var(--u) - 2px) var(--u)),
+    linear-gradient(#f6dfba, #ecc994);
+}
+
+/* Trời tối thì tường tối đi, nhưng cửa sổ (z-index cao hơn) vẫn sáng đèn. */
+.ext-facade::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: rgb(16 22 58 / 0.45);
+  opacity: var(--darkness, 0);
+  pointer-events: none;
+}
+
+.ext-awning {
+  position: relative;
+  z-index: 2;
+  background: repeating-linear-gradient(90deg, #d62828 0 calc(var(--u) * 0.35), #fff6e8 calc(var(--u) * 0.35) calc(var(--u) * 0.7));
+  box-shadow: 0 4px 6px rgb(0 0 0 / 0.25);
+}
+
+.ext-awning::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: -8px;
+  left: 0;
+  height: 8px;
+  background: radial-gradient(circle at 50% 0, #d62828 7px, transparent 7.5px) 0 0 / calc(var(--u) * 0.35) 8px repeat-x;
+}
+
+.ext-front {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(var(--ecols, 10), 1fr);
+  gap: calc(var(--u) * 0.14);
+  align-items: end;
+  padding: 0 calc(var(--u) * 0.07);
+}
+
+.ext-window {
+  position: relative;
+  height: 82%;
+  overflow: hidden;
+  background: linear-gradient(160deg, #e3f4fd, #a9d2ec 60%, #8fc2e2);
+  border: 3px solid #fff8ec;
+  border-bottom-width: 6px;
+  border-radius: 4px 4px 2px 2px;
+}
+
+/* Đèn trong nhà hắt ra cửa sổ khi trời tối. */
+.ext-window i {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(#ffe7a3, #ffc861);
+  opacity: calc(var(--darkness, 0) * 0.9);
+}
+
+.ext-window::after {
+  content: '';
+  position: absolute;
+  top: 8%;
+  left: 12%;
+  width: 18%;
+  height: 60%;
+  background: rgb(255 255 255 / 0.45);
+  transform: skewX(-12deg);
+}
+
+.ext-window--curtain::before {
+  content: '';
+  position: absolute;
+  inset: 0 55% 0 0;
+  z-index: 1;
+  background: repeating-linear-gradient(90deg, #e76f51 0 4px, #f4a261 4px 8px);
+  border-radius: 0 0 40% 0;
+  opacity: 0.85;
+}
+
+.ext-door {
+  position: relative;
+  height: 96%;
+  background: #8c2f39;
+  border-radius: 6px 6px 0 0;
+  box-shadow: inset 0 0 0 3px #6a1f28;
+}
+
+.ext-door__glass {
+  position: absolute;
+  inset: 26% 16% 12%;
+  background: linear-gradient(#cfe9f7, #9cc9e6);
+  border-radius: 4px;
+}
+
+/* Bảng "MỞ CỬA" ở đầu cửa (chân cửa sát vỉa hè dễ bị che). */
+.ext-door__open {
+  position: absolute;
+  top: 6%;
+  right: 6%;
+  left: 6%;
+  font-size: clamp(0.35rem, calc(var(--u) * 0.14), 0.6rem);
+  font-style: normal;
+  font-weight: 900;
+  color: #fff3d6;
+  text-align: center;
+  letter-spacing: 0.04em;
+}
+
+/* Biển hiệu ngồi trên mái hiên, kéo ngang theo mặt tiền. */
+.ext-facade .shop-sign {
+  top: auto;
+  bottom: calc(var(--u) * 2.05);
+  left: calc(var(--xf, 0.5) * 100%);
+  max-width: 70%;
+}
+
+.ext-facade .shop-sign__board {
+  font-size: clamp(0.6rem, calc(var(--u) * 0.3), 1.15rem);
+}
+
+/* ---------- Ô đặt đồ trang trí ngoại thất ---------- */
+.ext-slots {
+  display: grid;
+  grid-template-columns: repeat(var(--ecols, 10), 1fr);
+}
+
+.ext-slots--wall {
+  position: relative;
+  z-index: 3;
+  padding: calc(var(--u) * 0.1) 0;
+}
+
+.ext-slots--ground {
+  position: absolute;
+  bottom: 14%;
+  left: calc(50% - var(--bw) / 2);
+  z-index: 3;
+  width: var(--bw);
+  height: calc(var(--u) * 1.15);
+}
+
+.ext-slot {
+  position: relative;
+  min-width: 0;
+  padding: 4%;
+  line-height: 0;
+  background: transparent;
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.ext-slot .art {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.ext-slot:hover {
+  box-shadow: inset 0 0 0 2px rgb(255 255 255 / 0.6);
+}
+
+.ext-slot:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.ext-slot--movable {
+  cursor: grab;
+  touch-action: none;
+}
+
+.ext-slot--target {
+  box-shadow: inset 0 0 0 3px rgb(255 138 91 / 0.85);
+  background: rgb(255 138 91 / 0.12);
+}
+
+.ext-slot--selected {
+  box-shadow: inset 0 0 0 3px var(--accent);
+  background: rgb(255 138 91 / 0.2);
+}
+
+.ext-slot--drop-ok {
+  box-shadow: inset 0 0 0 4px #2a9d8f;
+  background: rgb(42 157 143 / 0.25);
+}
+
+.ext-slot--drop-bad {
+  box-shadow: inset 0 0 0 4px var(--danger);
+  background: rgb(208 87 79 / 0.2);
+}
+
+.ext-slot--drag-source .art {
+  opacity: 0.3;
+}
+
+.ext-doormat {
+  align-self: start;
+  justify-self: center;
+  display: grid;
+  place-items: center;
+  width: 90%;
+  height: 34%;
+  font-size: clamp(0.3rem, calc(var(--u) * 0.13), 0.55rem);
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  color: #fff3d6;
+  background: #8c2f39;
+  border: 2px dashed #f6c453;
+  border-radius: 4px;
+}
+
+/* ---------- Đường phố trong ngoại thất ---------- */
+.ext__street {
+  position: relative;
+  display: grid;
+  flex: none;
+  grid-template-rows: 50% 50%;
+  height: calc(var(--u) * 3);
+}
+
+.street-decor--l1 {
+  left: calc(50% - var(--bw) / 2 - var(--u) * 1.4);
+}
+
+.street-decor--l2 {
+  left: calc(50% - var(--bw) / 2 - var(--u) * 2.3);
+}
+
+.street-decor--l3 {
+  left: calc(50% - var(--bw) / 2 - var(--u) * 3.9);
+}
+
+.street-decor--r1 {
+  left: calc(50% + var(--bw) / 2 + var(--u) * 0.5);
+}
+
+.street-decor--r2 {
+  left: calc(50% + var(--bw) / 2 + var(--u) * 1.9);
+}
+
+.street-decor--r3 {
+  left: calc(50% + var(--bw) / 2 + var(--u) * 2.8);
+}
+
+.walker {
+  width: calc(var(--u) * 0.55);
+}
+
+.vehicle {
+  width: calc(var(--u) * 1.5);
+}
+
+.vehicle--scooter {
+  width: calc(var(--u) * 0.85);
+}
+
+/* ---------- Hiệu ứng riêng của đồ ngoại thất ---------- */
+.art-swing {
+  transform-box: view-box;
+  transform-origin: 50% 3%;
+  animation: lantern-swing 2.6s ease-in-out infinite alternate;
+}
+
+.ext-glow,
+.ext-bulb,
+.ext-neon {
+  transition: opacity 1s;
+}
+
+.ext-glow {
+  opacity: calc(0.25 + var(--darkness, 0) * 0.6);
+}
+
+.ext-bulb {
+  animation: bulb-blink 1.2s steps(2) infinite;
+}
+
+.ext-bulb--1 {
+  animation-delay: 0.6s;
+}
+
+.ext-neon {
+  filter: drop-shadow(0 0 2px #ff4fd8) drop-shadow(0 0 5px #ff4fd8);
+  animation: neon-flicker 4s linear infinite;
+}
+
+.ext-clock-hand {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: clock-tick 60s steps(60) infinite;
+}
+
+.ext-water {
+  stroke-dasharray: 4 3;
+  animation: water-flow 0.6s linear infinite;
+}
+
+.ext-sparkle {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  animation: sparkle 1.8s ease-in-out infinite;
+}
+
+@keyframes lantern-swing {
+  from {
+    rotate: -5deg;
+  }
+  to {
+    rotate: 5deg;
+  }
+}
+
+@keyframes bulb-blink {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes neon-flicker {
+  0%,
+  92%,
+  96%,
+  100% {
+    opacity: 1;
+  }
+  94% {
+    opacity: 0.4;
+  }
+}
+
+@keyframes clock-tick {
+  to {
+    rotate: 360deg;
+  }
+}
+
+@keyframes water-flow {
+  to {
+    stroke-dashoffset: -7;
+  }
+}
+
+@keyframes sparkle {
+  50% {
+    opacity: 0.2;
+    scale: 0.6;
+  }
+}
+
+/* Toàn màn hình: nền tối liền mạch, bỏ khoảng thừa. */
+:fullscreen #app,
+#app:fullscreen {
+  padding: 8px 12px;
+}
+
+:fullscreen body,
+body:fullscreen {
+  background: var(--bg);
+}
+
+/* =====================================================================
+   Rác và nhân viên vệ sinh
+   ===================================================================== */
+.tile__trash {
+  position: absolute;
+  inset: 8%;
+  z-index: 1;
+  line-height: 0;
+  pointer-events: none;
+  animation: trash-drop 0.35s cubic-bezier(0.2, 1.5, 0.4, 1);
+}
+
+.tile__trash .art {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.tile--has-trash {
+  cursor: pointer;
+}
+
+/* Ruồi bay vòng quanh cho dễ nhận ra rác trên sàn gỗ. */
+.tile__trash::after {
+  content: '🪰';
+  position: absolute;
+  top: 18%;
+  left: 50%;
+  font-size: clamp(0.45rem, calc(var(--iw, 700px) * 0.016), 0.8rem);
+  line-height: 1;
+  animation: fly-orbit 1.6s linear infinite;
+}
+
+.tile--has-trash:hover .tile__trash {
+  scale: 1.12;
+  filter: drop-shadow(0 0 4px rgb(255 255 255 / 0.9));
+}
+
+.stat--dirty small {
+  font-weight: 800;
+  color: var(--danger);
+}
+
+/* Cầm chổi quét qua lại. */
+.agent.agent--sweeping .c-arm--r {
+  animation: sweep 0.42s ease-in-out infinite alternate;
+}
+
+.agent__dust {
+  position: absolute;
+  right: -10%;
+  bottom: 4%;
+  width: 60%;
+  height: 30%;
+  pointer-events: none;
+}
+
+.agent__dust i {
+  position: absolute;
+  bottom: 0;
+  width: 7px;
+  height: 7px;
+  background: rgb(190 170 150 / 0.75);
+  border-radius: 50%;
+  opacity: 0;
+  animation: dust-puff 0.9s ease-out infinite;
+}
+
+.agent__dust i:nth-child(2) {
+  left: 35%;
+  animation-delay: 0.3s;
+}
+
+.agent__dust i:nth-child(3) {
+  left: 70%;
+  animation-delay: 0.6s;
+}
+
+@keyframes fly-orbit {
+  from {
+    transform: rotate(0deg) translateX(14px) rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg) translateX(14px) rotate(-360deg);
+  }
+}
+
+@keyframes trash-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-40%) rotate(-20deg) scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes sweep {
+  from {
+    transform: rotate(-28deg);
+  }
+  to {
+    transform: rotate(22deg);
+  }
+}
+
+@keyframes dust-puff {
+  from {
+    opacity: 0.9;
+    transform: translate(0, 0) scale(0.5);
+  }
+  to {
+    opacity: 0;
+    transform: translate(6px, -14px) scale(1.6);
+  }
+}
+
+/* =====================================================================
+   Chọn bàn/bếp để nâng cấp
+   ===================================================================== */
+.tile--inspect {
+  box-shadow: inset 0 0 0 3px #f4c430;
+  z-index: 2;
+}
+
+.tile__upgrade {
+  position: absolute;
+  top: -12%;
+  right: -10%;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 46%;
+  aspect-ratio: 1;
+  font-size: clamp(0.8rem, 2vw, 1.25rem);
+  line-height: 1;
+  background: #fff;
+  border: 3px solid #f4c430;
+  border-radius: 50%;
+  box-shadow: 0 3px 8px rgb(0 0 0 / 0.35);
+  cursor: pointer;
+  animation:
+    pop-in 0.3s cubic-bezier(0.2, 1.6, 0.4, 1),
+    upgrade-bob 1s 0.3s ease-in-out infinite alternate;
+}
+
+.tile__upgrade:hover {
+  scale: 1.12;
+}
+
+.tile__upgrade--max {
+  cursor: default;
+  animation: pop-in 0.3s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+.upgrade-dialog__current {
+  border: 2px dashed var(--border);
+}
+
+/* Vòng nhiệt của bếp từ đỏ rực khi đang nấu. */
+.induction-ring {
+  filter: drop-shadow(0 0 2px #ff4d4d);
+  animation: induction-pulse 0.8s ease-in-out infinite alternate;
+}
+
+@keyframes upgrade-bob {
+  to {
+    translate: 0 -3px;
+  }
+}
+
+@keyframes induction-pulse {
+  from {
+    opacity: 0.6;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* =====================================================================
+   Bàn có ghế: khách ngồi trên ghế sau bàn (vẽ trong ô bàn để bàn che phần chân)
+   ===================================================================== */
+/* Chỉ hình bàn (không phải lớp bát đĩa bẩn phủ lên) mới nằm trong luồng, đè lên ghế. */
+.tile--table > .art:not(.art--overlay) {
+  position: relative;
+  z-index: 2;
+}
+
+.tile--table > .art--overlay {
+  z-index: 3;
+}
+
+.table__chair {
+  position: absolute;
+  top: -14%;
+  left: 50%;
+  z-index: 0;
+  width: 60%;
+  line-height: 0;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.table__chair .art {
+  width: 100%;
+  height: auto;
+}
+
+.table__guest {
+  position: absolute;
+  bottom: 39%;
+  left: 50%;
+  z-index: 1;
+  width: 56%;
+  line-height: 0;
+  transform: translateX(-50%);
+  filter: drop-shadow(0 2px 1px rgb(0 0 0 / 0.2));
+  pointer-events: none;
+  animation: sit-down 0.3s ease-out;
+}
+
+.table__guest .art {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.table__dish {
+  position: absolute;
+  top: 34%;
+  left: 50%;
+  z-index: 3;
+  font-size: clamp(0.7rem, 2vw, 1.15rem);
+  line-height: 1;
+  transform: translateX(-50%);
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.3));
+  pointer-events: none;
+}
+
+.table__bubble {
+  position: absolute;
+  top: -34%;
+  left: 50%;
+  z-index: 4;
+  padding: 1px 6px;
+  font-size: clamp(0.6rem, 1.7vw, 0.95rem);
+  line-height: 1.3;
+  white-space: nowrap;
+  background: #fff;
+  border: 1px solid #e6d5c3;
+  border-radius: 999px;
+  box-shadow: 0 2px 4px rgb(0 0 0 / 0.2);
+  transform: translateX(-50%);
+  pointer-events: none;
+  animation: bubble-float 1.6s ease-in-out infinite;
+}
+
+.tile--impatient .table__bubble {
+  border-color: var(--danger);
+  animation: shake 0.5s ease-in-out infinite;
+}
+
+/* Khách ăn: đưa tay lên miệng, nhai. */
+.tile--eating .table__guest .c-arm--r {
+  animation: eat 1s ease-in-out infinite;
+}
+
+.tile--eating .table__guest .c-mouth {
+  transform-origin: 50% 0;
+  animation: chew 0.45s ease-in-out infinite alternate;
+}
+
+@keyframes sit-down {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -12%);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+/* Màn hình hẹp: nút trên thanh trên cùng chỉ còn biểu tượng để hàng chỉ số vừa một dòng. */
+@media (max-width: 1280px) {
+  .stats .btn-label {
+    display: none;
+  }
+
+  .stat--account small,
+  .stat--sky small {
+    display: none;
+  }
+}
+
+/* Tôn trọng cài đặt "giảm chuyển động" của hệ điều hành cho mọi hiệu ứng. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
 }

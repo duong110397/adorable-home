@@ -1,101 +1,78 @@
-import { CLEAN_MS, EAT_MS, STOCK_CAP_BATCHES } from '../config';
-import { getDish, getItemDef, STAFF_DEFS, type DishId } from '../data';
+import { CLEAN_MS, EAT_MS, SERVE_XP, SWEEP_MS } from '../config';
+import { STAFF_DEFS } from '../data';
+import { findPath, type Point } from '../grid';
 import {
-  chefAtStove,
-  chefs,
+  blockedTiles,
   findItem,
+  freeStoves,
+  isChefAtStation,
+  janitorFor,
   itemsOfKind,
   nearestRoute,
   waiterCleaning,
   waiterServing,
 } from '../selectors';
-import type { Agent, Chef, CustomerPhase, GameState, Waiter } from '../state';
-import { collectBill, depositDish, moveAlong, type GameEvent } from './common';
+import type { Chef, Customer, GameState, Janitor, Waiter } from '../state';
+import { pickupSpot } from '../stations';
+import { collectBill, moveAlong, type GameEvent } from './common';
+import { removeTrash } from './trash';
 
 export function updateStaff(state: GameState, dtMs: number, events: GameEvent[]): void {
   for (const member of state.staff) {
     if (member.role === 'chef') updateChef(state, member, dtMs);
-    else updateWaiter(state, member, dtMs, events);
+    else if (member.role === 'waiter') updateWaiter(state, member, dtMs, events);
+    else updateJanitor(state, member, dtMs);
   }
 }
 
-function goIdle(agent: Agent & { task: unknown }): void {
-  agent.task = null;
-  agent.path = [];
+/** Khách đang chờ món này (order còn hiệu lực). */
+function waitingCustomer(state: GameState, customerId: string): Customer | undefined {
+  const customer = state.customers.find((c) => c.id === customerId);
+  return customer?.phase.kind === 'waiting' ? customer : undefined;
+}
+
+function patienceOf(customer: Customer): number {
+  return customer.phase.kind === 'waiting' ? customer.phase.patienceMs : Number.POSITIVE_INFINITY;
 }
 
 // ---------------------------------------------------------------- Đầu bếp
 
-function updateChef(state: GameState, chef: Chef, dtMs: number): void {
-  const { task } = chef;
-  const speed = STAFF_DEFS.chef.speed;
-  if (!task) return assignChef(state, chef);
-
-  switch (task.kind) {
-    case 'to-stove': {
-      const stove = findItem(state, task.stoveUid);
-      const dishId = state.stoveRecipes[task.stoveUid];
-      if (!stove || !dishId) return goIdle(chef);
-      if (!moveAlong(chef, speed, dtMs)) return;
-
-      const def = getItemDef(stove.defId);
-      const dish = getDish(dishId);
-      if (def.kind !== 'stove' || state.coins < dish.cost) return goIdle(chef);
-      state.coins -= dish.cost;
-      const totalMs = Math.round((dish.cookSeconds * 1000) / def.cookSpeed);
-      chef.task = { kind: 'cooking', stoveUid: stove.uid, dishId, remainingMs: totalMs, totalMs };
-      return;
-    }
-    case 'cooking': {
-      if (!findItem(state, task.stoveUid)) return goIdle(chef);
-      task.remainingMs -= dtMs;
-      if (task.remainingMs > 0) return;
-
-      const { servings } = getDish(task.dishId);
-      const route = nearestRoute(state, chef.pos, itemsOfKind(state, 'counter'));
-      if (!route) {
-        // Không tới được quầy: đặt món thẳng lên quầy để không mất công nấu.
-        depositDish(state, task.dishId, servings);
-        return goIdle(chef);
-      }
-      chef.path = route.path;
-      chef.task = { kind: 'to-counter', dishId: task.dishId, servings };
-      return;
-    }
-    case 'to-counter':
-      if (moveAlong(chef, speed, dtMs)) {
-        depositDish(state, task.dishId, task.servings);
-        goIdle(chef);
-      }
-      return;
+/**
+ * Giữ cho đầu bếp có một bếp riêng; mất bếp (bị bán) thì nhận bếp trống gần nhất đi tới được.
+ * Đầu bếp đứng ngay trong ô bếp nên đi theo kiểu "vào ô đích".
+ */
+function ensureStation(state: GameState, chef: Chef): void {
+  if (chef.stationUid && findItem(state, chef.stationUid)) return;
+  chef.stationUid = null;
+  const blocked = blockedTiles(state);
+  let best: { uid: string; path: Point[] } | null = null;
+  for (const stove of freeStoves(state)) {
+    const path = findPath(blocked, chef.pos, stove, 'enter');
+    if (path && (!best || path.length < best.path.length)) best = { uid: stove.uid, path };
   }
+  if (!best) return;
+  chef.stationUid = best.uid;
+  chef.path = best.path;
 }
 
-/** Số suất của món đang được nấu hoặc bê lên quầy. */
-function servingsInProgress(state: GameState, dishId: DishId): number {
-  return chefs(state).reduce((sum, chef) => {
-    const { task } = chef;
-    if (task?.kind === 'cooking' && task.dishId === dishId) return sum + getDish(dishId).servings;
-    if (task?.kind === 'to-counter' && task.dishId === dishId) return sum + task.servings;
-    return sum;
-  }, 0);
-}
-
-function assignChef(state: GameState, chef: Chef): void {
-  const stoves = itemsOfKind(state, 'stove').filter((stove) => {
-    const dishId = state.stoveRecipes[stove.uid];
-    if (!dishId || chefAtStove(state, stove.uid)) return false;
-    const dish = getDish(dishId);
-    const stock = (state.counter[dishId] ?? 0) + servingsInProgress(state, dishId);
-    return state.coins >= dish.cost && stock < dish.servings * STOCK_CAP_BATCHES;
-  });
-  const route = nearestRoute(state, chef.pos, stoves);
-  if (!route) return;
-  chef.task = { kind: 'to-stove', stoveUid: route.target.uid };
-  chef.path = route.path;
+/** Đầu bếp chỉ cần đứng vào bếp của mình; việc nấu do bếp đảm nhận (xem sim/stoves). */
+function updateChef(state: GameState, chef: Chef, dtMs: number): void {
+  ensureStation(state, chef);
+  const stove = chef.stationUid ? findItem(state, chef.stationUid) : undefined;
+  if (!stove) return;
+  // Lệch chỗ (bếp vừa bị dời, hoặc đường bị chặn trước đó) thì tìm đường về bếp.
+  if (chef.path.length === 0 && !isChefAtStation(chef, stove)) {
+    chef.path = findPath(blockedTiles(state), chef.pos, stove, 'enter') ?? [];
+  }
+  moveAlong(chef, STAFF_DEFS.chef.speed, dtMs);
 }
 
 // ---------------------------------------------------------------- Phục vụ
+
+function goIdle(waiter: Waiter): void {
+  waiter.task = null;
+  waiter.path = [];
+}
 
 function updateWaiter(state: GameState, waiter: Waiter, dtMs: number, events: GameEvent[]): void {
   const { task } = waiter;
@@ -104,10 +81,11 @@ function updateWaiter(state: GameState, waiter: Waiter, dtMs: number, events: Ga
 
   switch (task.kind) {
     case 'fetch': {
-      const customer = state.customers.find((c) => c.id === task.customerId);
-      if (customer?.phase.kind !== 'waiting') return goIdle(waiter);
+      const customer = waitingCustomer(state, task.customerId);
+      if (customer?.phase.kind !== 'waiting' || customer.phase.readyAt === null) return goIdle(waiter);
       if (!moveAlong(waiter, speed, dtMs)) return;
 
+      // Đã lấy món ở bếp, bưng ra bàn.
       const table = findItem(state, customer.tableUid);
       const route = table && nearestRoute(state, waiter.pos, [table]);
       if (!route) return goIdle(waiter);
@@ -116,7 +94,7 @@ function updateWaiter(state: GameState, waiter: Waiter, dtMs: number, events: Ga
       return;
     }
     case 'deliver': {
-      const customer = state.customers.find((c) => c.id === task.customerId);
+      const customer = waitingCustomer(state, task.customerId);
       if (customer?.phase.kind !== 'waiting') return goIdle(waiter);
       if (!moveAlong(waiter, speed, dtMs)) return;
       customer.phase = { kind: 'eating', dishId: customer.phase.dishId, remainingMs: EAT_MS };
@@ -128,6 +106,7 @@ function updateWaiter(state: GameState, waiter: Waiter, dtMs: number, events: Ga
       return;
     case 'cleaning': {
       if (state.bills[task.tableUid] === undefined) return goIdle(waiter);
+      moveAlong(waiter, speed, dtMs);
       task.remainingMs -= dtMs;
       if (task.remainingMs > 0) return;
       const amount = collectBill(state, task.tableUid);
@@ -138,29 +117,71 @@ function updateWaiter(state: GameState, waiter: Waiter, dtMs: number, events: Ga
 }
 
 function assignWaiter(state: GameState, waiter: Waiter): void {
-  // Ưu tiên bưng món cho khách sắp hết kiên nhẫn nhất.
-  const hungry = state.customers
-    .filter((c) => c.phase.kind === 'waiting' && !waiterServing(state, c.id))
-    .sort((a, b) => patienceOf(a.phase) - patienceOf(b.phase));
-  const first = hungry[0];
-  if (first) {
-    const route = nearestRoute(state, waiter.pos, itemsOfKind(state, 'counter'));
-    if (route) {
-      waiter.task = { kind: 'fetch', customerId: first.id };
-      waiter.path = route.path;
-      return;
-    }
+  // Ưu tiên ra bếp lấy món đã xong cho khách sắp hết kiên nhẫn nhất.
+  const ready = state.customers
+    .filter((c) => c.phase.kind === 'waiting' && c.phase.readyAt !== null && !waiterServing(state, c.id))
+    .sort((a, b) => patienceOf(a) - patienceOf(b));
+  const blocked = blockedTiles(state);
+  for (const customer of ready) {
+    if (customer.phase.kind !== 'waiting' || customer.phase.readyAt === null) continue;
+    const stove = findItem(state, customer.phase.readyAt);
+    // Lấy món ở ô phía trước bếp.
+    const path = stove && findPath(blocked, waiter.pos, pickupSpot(stove), 'enter');
+    if (!path) continue;
+    waiter.task = { kind: 'fetch', customerId: customer.id };
+    waiter.path = path;
+    return;
   }
 
+  // Dọn bàn: bước hẳn vào ô bàn (đứng sau bàn) chứ không đứng ở ô bên cạnh.
   const dirtyTables = itemsOfKind(state, 'table').filter(
     (table) => state.bills[table.uid] !== undefined && !waiterCleaning(state, table.uid),
   );
-  const route = nearestRoute(state, waiter.pos, dirtyTables);
+  const route = nearestRoute(state, waiter.pos, dirtyTables, 'enter');
   if (!route) return;
   waiter.task = { kind: 'to-clean', tableUid: route.target.uid };
   waiter.path = route.path;
 }
 
-function patienceOf(phase: CustomerPhase): number {
-  return phase.kind === 'waiting' ? phase.patienceMs : Number.POSITIVE_INFINITY;
+// ---------------------------------------------------------------- Vệ sinh
+
+function updateJanitor(state: GameState, janitor: Janitor, dtMs: number): void {
+  const { task } = janitor;
+  if (!task) return assignJanitor(state, janitor);
+
+  const trash = state.trash.find((t) => t.id === task.trashId);
+  // Rác đã được nhặt (người chơi bấm, hoặc bị đồ đè lên): rảnh tay.
+  if (!trash) {
+    janitor.task = null;
+    janitor.path = [];
+    return;
+  }
+
+  switch (task.kind) {
+    case 'to-trash':
+      if (moveAlong(janitor, STAFF_DEFS.janitor.speed, dtMs)) {
+        janitor.task = { kind: 'sweeping', trashId: trash.id, remainingMs: SWEEP_MS };
+      }
+      return;
+    case 'sweeping':
+      task.remainingMs -= dtMs;
+      if (task.remainingMs > 0) return;
+      if (removeTrash(state, trash.id)) state.xp += SERVE_XP;
+      janitor.task = null;
+      return;
+  }
+}
+
+/** Nhận mẩu rác gần nhất chưa ai quét; đi thẳng vào ô có rác. */
+function assignJanitor(state: GameState, janitor: Janitor): void {
+  const blocked = blockedTiles(state);
+  let best: { trashId: string; path: Point[] } | null = null;
+  for (const trash of state.trash) {
+    if (janitorFor(state, trash.id)) continue;
+    const path = findPath(blocked, janitor.pos, trash, 'enter');
+    if (path && (!best || path.length < best.path.length)) best = { trashId: trash.id, path };
+  }
+  if (!best) return;
+  janitor.task = { kind: 'to-trash', trashId: best.trashId };
+  janitor.path = best.path;
 }

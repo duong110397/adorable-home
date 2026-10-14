@@ -13,10 +13,12 @@
       <header id="topbar" class="topbar"></header>
       <div id="modebar" class="modebar"></div>
       <main class="layout">
-        <section id="floor" class="floor" aria-label="Sàn nhà hàng"></section>
+        <div id="scene" class="scene" data-view="interior">
+          <section id="floor" class="floor" aria-label="Nội thất nhà hàng"></section>
+          <section id="exterior" class="ext" aria-label="Ngoại thất: mặt tiền nhà hàng và đường phố"></section>
+        </div>
         <aside id="panel" class="panel"></aside>
       </main>
-      <div id="modal"></div>
       <div id="toast" aria-live="polite"></div>
     </div>
     <script type="module" src="/src/main.ts"></script>

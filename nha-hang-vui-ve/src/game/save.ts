@@ -1,15 +1,20 @@
-import { BASE_SPAWN_MS, GRID_HEIGHT, GRID_WIDTH } from './config';
-import { getDish, getItemDef, isDishId, isItemId, STAFF_NAMES, type DishId, type ItemKind } from './data';
-import { isDoor, isInBounds, type Point } from './grid';
+import { BASE_SPAWN_MS, MAX_TRASH } from './config';
+import { getDish, getItemDef, isDishId, isItemId, STAFF_NAMES, type ItemKind } from './data';
+import { BASE_GRID, doorOf, isDoorTile, isInside, MAX_GRID, type GridSize, type Point } from './grid';
+import { isExteriorId, isValidSlot, zoneOf, type PlacedExterior } from './exterior';
+import { readSign } from './sign';
+import { relocateInvalidStoves } from './stations';
 import {
-  doorPoint,
   SAVE_VERSION,
-  type ChefTask,
   type Customer,
   type CustomerPhase,
   type GameState,
   type PlacedItem,
+  type JanitorTask,
   type Staff,
+  type StoveJob,
+  type Trash,
+  type TrashKind,
   type WaiterTask,
 } from './state';
 
@@ -30,21 +35,17 @@ function isPoint(v: unknown): v is Point {
 }
 
 function isPlacedItem(v: unknown): v is PlacedItem {
-  return isRecord(v) && isString(v.uid) && isItemId(v.defId) && isFiniteNumber(v.x) && isFiniteNumber(v.y) && isInBounds(v.x, v.y);
+  return isRecord(v) && isString(v.uid) && isItemId(v.defId) && isFiniteNumber(v.x) && isFiniteNumber(v.y);
 }
 
-function isChefTask(v: unknown): v is ChefTask {
-  if (!isRecord(v)) return false;
-  switch (v.kind) {
-    case 'to-stove':
-      return isString(v.stoveUid);
-    case 'cooking':
-      return isString(v.stoveUid) && isDishId(v.dishId) && isFiniteNumber(v.remainingMs) && isFiniteNumber(v.totalMs);
-    case 'to-counter':
-      return isDishId(v.dishId) && isNonNegativeInt(v.servings);
-    default:
-      return false;
-  }
+function isStoveJob(v: unknown): v is StoveJob {
+  return (
+    isRecord(v) &&
+    isString(v.customerId) &&
+    isDishId(v.dishId) &&
+    isFiniteNumber(v.remainingMs) &&
+    isFiniteNumber(v.totalMs)
+  );
 }
 
 function isWaiterTask(v: unknown): v is WaiterTask {
@@ -62,13 +63,40 @@ function isWaiterTask(v: unknown): v is WaiterTask {
   }
 }
 
+function isJanitorTask(v: unknown): v is JanitorTask {
+  if (!isRecord(v) || !isString(v.trashId)) return false;
+  if (v.kind === 'to-trash') return true;
+  return v.kind === 'sweeping' && isFiniteNumber(v.remainingMs);
+}
+
+const TRASH_KINDS: readonly TrashKind[] = ['paper', 'peel', 'spill', 'can'];
+
+/** Rác chỉ được nằm trên ô trống hợp lệ, mỗi ô một mẩu, tối đa MAX_TRASH. */
+function readTrash(raw: unknown, items: readonly PlacedItem[], size: GridSize): Trash[] {
+  if (!Array.isArray(raw)) return [];
+  const occupied = new Set(items.map((i) => `${i.x},${i.y}`));
+  const seen = new Set<string>();
+  const trash: Trash[] = [];
+  for (const v of raw) {
+    if (trash.length >= MAX_TRASH) break;
+    if (!isRecord(v) || !isString(v.id) || seen.has(v.id) || !isFiniteNumber(v.x) || !isFiniteNumber(v.y)) continue;
+    const kind = TRASH_KINDS.find((k) => k === v.kind);
+    const key = `${v.x},${v.y}`;
+    if (!kind || !isInside(size, v.x, v.y) || isDoorTile(size, v.x, v.y) || occupied.has(key)) continue;
+    occupied.add(key);
+    seen.add(v.id);
+    trash.push({ id: v.id, kind, x: v.x, y: v.y });
+  }
+  return trash;
+}
+
 function isCustomerPhase(v: unknown): v is CustomerPhase {
   if (!isRecord(v)) return false;
   switch (v.kind) {
     case 'arriving':
       return true;
     case 'waiting':
-      return isDishId(v.dishId) && isFiniteNumber(v.patienceMs);
+      return isDishId(v.dishId) && isFiniteNumber(v.patienceMs) && (v.readyAt === null || isString(v.readyAt));
     case 'eating':
       return isDishId(v.dishId) && isFiniteNumber(v.remainingMs);
     case 'leaving':
@@ -82,45 +110,50 @@ function readPath(v: unknown): Point[] {
   return Array.isArray(v) && v.every(isPoint) ? v.map((p) => ({ x: p.x, y: p.y })) : [];
 }
 
-function readPos(v: unknown): Point {
-  return isPoint(v) && isInBounds(Math.round(v.x), Math.round(v.y)) ? { x: v.x, y: v.y } : doorPoint();
+function readPos(v: unknown, size: GridSize): Point {
+  return isPoint(v) && isInside(size, Math.round(v.x), Math.round(v.y)) ? { x: v.x, y: v.y } : doorOf(size);
+}
+
+/** Đồ ngoại thất hợp lệ: đúng loại, ô nằm trong mặt tiền, mỗi ô của mỗi khu một món. */
+function readExterior(raw: unknown, width: number, seenUids: Set<string>): PlacedExterior[] {
+  if (!Array.isArray(raw)) return [];
+  const taken = new Set<string>();
+  const result: PlacedExterior[] = [];
+  for (const v of raw) {
+    if (!isRecord(v) || !isString(v.uid) || seenUids.has(v.uid) || !isExteriorId(v.defId) || !Number.isInteger(v.slot)) continue;
+    const item: PlacedExterior = { uid: v.uid, defId: v.defId, slot: v.slot as number };
+    const zone = zoneOf(item);
+    const key = `${zone}:${item.slot}`;
+    if (!isValidSlot(zone, item.slot, width) || taken.has(key)) continue;
+    taken.add(key);
+    seenUids.add(item.uid);
+    result.push(item);
+  }
+  return result;
+}
+
+/** Kích thước sàn nằm trong khoảng cho phép; bản lưu cũ chưa có thì dùng kích thước gốc. */
+function readSize(v: unknown): GridSize {
+  if (!isRecord(v)) return { ...BASE_GRID };
+  const clampInt = (value: unknown, min: number, max: number) =>
+    Number.isInteger(value) ? Math.min(max, Math.max(min, value as number)) : min;
+  return {
+    width: clampInt(v.width, BASE_GRID.width, MAX_GRID.width),
+    height: clampInt(v.height, BASE_GRID.height, MAX_GRID.height),
+  };
 }
 
 // ------------------------------------------------------------------ Migration
 
-/** v1: chưa có nhân viên, người chơi tự nấu/lấy món. Giữ xu, XP, đồ đạc, món trên quầy. */
+/** v1: chưa có nhân viên, người chơi tự nấu/lấy món. Giữ xu, XP, đồ đạc; tặng bộ nhân sự khởi đầu. */
 function migrateV1(v: UnknownRecord, now: number): UnknownRecord {
-  const counter: Record<string, number> = {};
-  if (isRecord(v.counter)) {
-    for (const [dishId, count] of Object.entries(v.counter)) {
-      if (isDishId(dishId) && isNonNegativeInt(count)) counter[dishId] = count;
-    }
-  }
-  // Món đang nấu dở ở v1 được trả thẳng thành phẩm lên quầy.
-  if (isRecord(v.stoveJobs)) {
-    for (const job of Object.values(v.stoveJobs)) {
-      if (isRecord(job) && isDishId(job.dishId)) {
-        counter[job.dishId] = (counter[job.dishId] ?? 0) + getDish(job.dishId).servings;
-      }
-    }
-  }
-
-  const items = Array.isArray(v.items) ? v.items.filter(isPlacedItem) : [];
-  const stoveRecipes: Record<string, DishId> = {};
-  for (const item of items) {
-    if (getItemDef(item.defId).kind === 'stove') stoveRecipes[item.uid] = 'trung-chien';
-  }
-
   const nextUid = isNonNegativeInt(v.nextUid) ? v.nextUid : 0;
-  const door = doorPoint();
+  const door = doorOf(BASE_GRID);
   return {
-    version: SAVE_VERSION,
+    version: 2,
     coins: v.coins,
     xp: v.xp,
-    items,
-    stoveRecipes,
-    counter,
-    // v1 không có nhân viên: tặng lại bộ nhân sự khởi đầu.
+    items: Array.isArray(v.items) ? v.items : [],
     staff: [
       { id: `s${nextUid}`, role: 'chef', name: 'Lan', pos: door, path: [], task: null },
       { id: `s${nextUid + 1}`, role: 'waiter', name: 'Minh', pos: door, path: [], task: null },
@@ -134,6 +167,60 @@ function migrateV1(v: UnknownRecord, now: number): UnknownRecord {
   };
 }
 
+/**
+ * v2: đầu bếp nấu sẵn món lên quầy. v3 nấu theo order nên bỏ quầy món và khách đang ở
+ * trong quán; giữ xu, XP, đồ đạc, nhân viên (cho rảnh tay), bàn chưa dọn.
+ */
+function migrateV2(v: UnknownRecord): UnknownRecord {
+  const staff = Array.isArray(v.staff)
+    ? v.staff.map((member: unknown) => (isRecord(member) ? { ...member, task: null, path: [] } : member))
+    : [];
+  return { ...v, version: 3, staff, customers: [] };
+}
+
+/** Giá quầy lúc còn bán trong cửa hàng (v3), để hoàn tiền khi bỏ quầy. */
+const LEGACY_COUNTER_PRICES: Readonly<Record<string, number>> = { 'counter-wood': 150, 'counter-glass': 500 };
+
+/**
+ * v3: đầu bếp đi lại giữa bếp và quầy. v4 bỏ quầy (hoàn đủ tiền), mỗi đầu bếp đứng một bếp
+ * riêng; khách đang trong quán được bỏ vì order cũ không còn khớp.
+ */
+function migrateV3(v: UnknownRecord): UnknownRecord {
+  const items = Array.isArray(v.items) ? v.items : [];
+  const refund = items.reduce<number>((sum, item) => {
+    const price = isRecord(item) && typeof item.defId === 'string' ? LEGACY_COUNTER_PRICES[item.defId] : undefined;
+    return sum + (price ?? 0);
+  }, 0);
+  const staff = Array.isArray(v.staff)
+    ? v.staff.map((member: unknown) => (isRecord(member) ? { ...member, task: null, path: [], stationUid: null } : member))
+    : [];
+  return {
+    ...v,
+    version: 4,
+    coins: isNonNegativeInt(v.coins) ? v.coins + refund : v.coins,
+    items: items.filter((item) => !(isRecord(item) && typeof item.defId === 'string' && item.defId in LEGACY_COUNTER_PRICES)),
+    staff,
+    customers: [],
+  };
+}
+
+/** v4: món đang nấu gắn với đầu bếp. v5 gắn với bếp (bếp không người vẫn nấu, chậm gấp đôi). */
+function migrateV4(v: UnknownRecord): UnknownRecord {
+  const stoveJobs: Record<string, unknown> = {};
+  const staff = Array.isArray(v.staff)
+    ? v.staff.map((member: unknown) => {
+        if (!isRecord(member)) return member;
+        const { task, ...rest } = member;
+        if (member.role === 'chef' && isString(member.stationUid) && isStoveJob(task)) {
+          const { customerId, dishId, remainingMs, totalMs } = task;
+          stoveJobs[member.stationUid] = { customerId, dishId, remainingMs, totalMs };
+        }
+        return member.role === 'chef' ? rest : member;
+      })
+    : [];
+  return { ...v, version: 5, staff, stoveJobs };
+}
+
 // ------------------------------------------------------------------ Repair
 
 function uidNumber(uid: string): number {
@@ -141,35 +228,53 @@ function uidNumber(uid: string): number {
   return Number.isInteger(n) ? n : -1;
 }
 
-function firstFreeTile(items: readonly PlacedItem[]): Point | null {
-  const taken = new Set(items.map((i) => `${i.x},${i.y}`));
-  for (let y = 0; y < GRID_HEIGHT; y++) {
-    for (let x = 0; x < GRID_WIDTH; x++) {
-      if (!isDoor(x, y) && !taken.has(`${x},${y}`)) return { x, y };
-    }
-  }
-  return null;
+/**
+ * Món đang nấu dở theo thời gian nấu cũ (trước khi cân bằng lại) không được lâu hơn
+ * thời gian nấu hiện tại của món đó.
+ */
+function capCookTime(task: StoveJob): StoveJob {
+  const maxMs = getDish(task.dishId).cookSeconds * 1000;
+  const totalMs = Math.min(task.totalMs, maxMs);
+  return { ...task, totalMs, remainingMs: Math.min(task.remainingMs, totalMs) };
 }
 
-function readStaff(raw: unknown[], seen: Set<string>): Staff[] {
+function readStaff(raw: unknown[], stoves: ReadonlySet<string>, seen: Set<string>, size: GridSize): Staff[] {
   const staff: Staff[] = [];
+  const takenStations = new Set<string>();
   for (const v of raw) {
     if (!isRecord(v) || !isString(v.id) || seen.has(v.id)) continue;
-    const base = { id: v.id, name: isString(v.name) ? v.name : (STAFF_NAMES[0] ?? 'Nhân viên'), pos: readPos(v.pos), path: readPath(v.path) };
-    if (v.role === 'chef') staff.push({ ...base, role: 'chef', task: isChefTask(v.task) ? v.task : null });
+    const base = { id: v.id, name: isString(v.name) ? v.name : (STAFF_NAMES[0] ?? 'Nhân viên'), pos: readPos(v.pos, size), path: readPath(v.path) };
+    if (v.role === 'chef') {
+      // Mỗi bếp chỉ một đầu bếp; bếp không còn thì đầu bếp tự tìm bếp trống khi chơi tiếp.
+      const station = isString(v.stationUid) && stoves.has(v.stationUid) && !takenStations.has(v.stationUid) ? v.stationUid : null;
+      if (station) takenStations.add(station);
+      staff.push({ ...base, role: 'chef', stationUid: station });
+    }
     else if (v.role === 'waiter') staff.push({ ...base, role: 'waiter', task: isWaiterTask(v.task) ? v.task : null });
+    else if (v.role === 'janitor') staff.push({ ...base, role: 'janitor', task: isJanitorTask(v.task) ? v.task : null });
     else continue;
     seen.add(v.id);
   }
   return staff;
 }
 
-function readCustomers(raw: unknown[], tables: ReadonlySet<string>, seen: Set<string>): Customer[] {
+function readCustomers(
+  raw: unknown[],
+  tables: ReadonlySet<string>,
+  stoves: ReadonlySet<string>,
+  seen: Set<string>,
+  size: GridSize,
+): Customer[] {
   const customers: Customer[] = [];
   const seatedTables = new Set<string>();
   for (const v of raw) {
     if (!isRecord(v) || !isString(v.id) || seen.has(v.id) || !isString(v.tableUid) || !tables.has(v.tableUid)) continue;
     if (!isCustomerPhase(v.phase)) continue;
+    // Món để ở bếp không còn tồn tại thì coi như chưa nấu, đầu bếp sẽ nấu lại.
+    const phase: CustomerPhase =
+      v.phase.kind === 'waiting' && v.phase.readyAt !== null && !stoves.has(v.phase.readyAt)
+        ? { ...v.phase, readyAt: null }
+        : v.phase;
     const seated = v.phase.kind !== 'leaving';
     if (seated && seatedTables.has(v.tableUid)) continue;
     if (seated) seatedTables.add(v.tableUid);
@@ -178,12 +283,28 @@ function readCustomers(raw: unknown[], tables: ReadonlySet<string>, seen: Set<st
       id: v.id,
       avatar: isString(v.avatar) ? v.avatar : '🧑',
       tableUid: v.tableUid,
-      pos: readPos(v.pos),
+      pos: readPos(v.pos, size),
       path: readPath(v.path),
-      phase: v.phase,
+      phase,
     });
   }
   return customers;
+}
+
+/** Chỉ giữ món đang nấu ở bếp còn tồn tại, cho khách còn chờ, mỗi khách một bếp. */
+function readStoveJobs(raw: unknown, stoves: ReadonlySet<string>, customers: readonly Customer[]): Record<string, StoveJob> {
+  const jobs: Record<string, StoveJob> = {};
+  if (!isRecord(raw)) return jobs;
+  const cooking = new Set<string>();
+  for (const [stoveUid, job] of Object.entries(raw)) {
+    if (!stoves.has(stoveUid) || !isStoveJob(job) || cooking.has(job.customerId)) continue;
+    const customer = customers.find((c) => c.id === job.customerId);
+    if (customer?.phase.kind !== 'waiting' || customer.phase.readyAt !== null) continue;
+    cooking.add(job.customerId);
+    const { customerId, dishId, remainingMs, totalMs } = job;
+    jobs[stoveUid] = capCookTime({ customerId, dishId, remainingMs, totalMs });
+  }
+  return jobs;
 }
 
 /**
@@ -193,11 +314,12 @@ function readCustomers(raw: unknown[], tables: ReadonlySet<string>, seen: Set<st
 function repair(v: UnknownRecord, now: number): GameState | null {
   if (!isNonNegativeInt(v.coins) || !isNonNegativeInt(v.xp) || !Array.isArray(v.items)) return null;
 
+  const size = readSize(v.size);
   const items: PlacedItem[] = [];
   const uids = new Set<string>();
   const positions = new Set<string>();
   for (const raw of v.items) {
-    if (!isPlacedItem(raw) || isDoor(raw.x, raw.y)) continue;
+    if (!isPlacedItem(raw) || !isInside(size, raw.x, raw.y) || isDoorTile(size, raw.x, raw.y)) continue;
     const pos = `${raw.x},${raw.y}`;
     if (uids.has(raw.uid) || positions.has(pos)) continue;
     uids.add(raw.uid);
@@ -205,33 +327,18 @@ function repair(v: UnknownRecord, now: number): GameState | null {
     items.push({ uid: raw.uid, defId: raw.defId, x: raw.x, y: raw.y });
   }
 
+  // Bố cục cũ có thể đặt bếp sát tường (không còn chỗ cho đầu bếp đứng phía sau).
+  relocateInvalidStoves(items, size);
+
   let nextUid = Math.max(
     isNonNegativeInt(v.nextUid) ? v.nextUid : 0,
     ...items.map((i) => uidNumber(i.uid) + 1),
   );
 
-  // Nhà hàng luôn cần ít nhất một quầy món để phục vụ lấy món.
-  if (!items.some((i) => getItemDef(i.defId).kind === 'counter')) {
-    const tile = firstFreeTile(items);
-    if (tile) items.push({ uid: `i${nextUid++}`, defId: 'counter-wood', ...tile });
-  }
-
   const kindOf = new Map<string, ItemKind>(items.map((i) => [i.uid, getItemDef(i.defId).kind]));
-  const tables = new Set([...kindOf].filter(([, kind]) => kind === 'table').map(([uid]) => uid));
-
-  const stoveRecipes: Record<string, DishId> = {};
-  if (isRecord(v.stoveRecipes)) {
-    for (const [uid, dishId] of Object.entries(v.stoveRecipes)) {
-      if (kindOf.get(uid) === 'stove' && isDishId(dishId)) stoveRecipes[uid] = dishId;
-    }
-  }
-
-  const counter: Partial<Record<DishId, number>> = {};
-  if (isRecord(v.counter)) {
-    for (const [dishId, count] of Object.entries(v.counter)) {
-      if (isDishId(dishId) && isNonNegativeInt(count)) counter[dishId] = count;
-    }
-  }
+  const uidsOfKind = (kind: ItemKind) => new Set([...kindOf].filter(([, k]) => k === kind).map(([uid]) => uid));
+  const tables = uidsOfKind('table');
+  const stoves = uidsOfKind('stove');
 
   const bills: Record<string, number> = {};
   if (isRecord(v.bills)) {
@@ -241,24 +348,29 @@ function repair(v: UnknownRecord, now: number): GameState | null {
   }
 
   const seenAgentIds = new Set<string>();
-  const staff = readStaff(Array.isArray(v.staff) ? v.staff : [], seenAgentIds);
-  const customers = readCustomers(Array.isArray(v.customers) ? v.customers : [], tables, seenAgentIds);
-  nextUid = Math.max(nextUid, ...[...seenAgentIds].map((id) => uidNumber(id) + 1));
+  const staff = readStaff(Array.isArray(v.staff) ? v.staff : [], stoves, seenAgentIds, size);
+  const customers = readCustomers(Array.isArray(v.customers) ? v.customers : [], tables, stoves, seenAgentIds, size);
+  const stoveJobs = readStoveJobs(v.stoveJobs, stoves, customers);
+  const exterior = readExterior(v.exterior, size.width, uids);
+  nextUid = Math.max(nextUid, ...[...seenAgentIds].map((id) => uidNumber(id) + 1), ...exterior.map((e) => uidNumber(e.uid) + 1));
 
   return {
     version: SAVE_VERSION,
     coins: v.coins,
     xp: v.xp,
+    size,
     items,
-    stoveRecipes,
-    counter,
+    stoveJobs,
     staff,
     customers,
     bills,
+    trash: readTrash(v.trash, items, size),
     spawnCooldownMs: isFiniteNumber(v.spawnCooldownMs) ? v.spawnCooldownMs : BASE_SPAWN_MS,
     lastUpdatedAt: isFiniteNumber(v.lastUpdatedAt) ? Math.min(v.lastUpdatedAt, now) : now,
     nextUid,
     servedTotal: isNonNegativeInt(v.servedTotal) ? v.servedTotal : 0,
+    sign: readSign(v.sign),
+    exterior,
   };
 }
 
@@ -267,7 +379,16 @@ function repair(v: UnknownRecord, now: number): GameState | null {
 /** Nâng cấp bản lưu cũ và sửa dữ liệu lỗi. Trả về `null` nếu không cứu được. */
 export function parseGameState(value: unknown, now: number = Date.now()): GameState | null {
   if (!isRecord(value)) return null;
-  const current = value.version === 1 ? migrateV1(value, now) : value;
+  let current = value;
+  if (current.version === 1) current = migrateV1(current, now);
+  if (current.version === 2) current = migrateV2(current);
+  if (current.version === 3) current = migrateV3(current);
+  if (current.version === 4) current = migrateV4(current);
+  // v6 thêm biển hiệu, v7 thêm rác: bản cũ dùng giá trị mặc định (readSign/readTrash tự điền).
+  if (current.version === 5) current = { ...current, version: 6 };
+  if (current.version === 6) current = { ...current, version: 7 };
+  // v8 thêm kích thước sàn và đồ ngoại thất: bản cũ dùng mặc định (readSize/readExterior tự điền).
+  if (current.version === 7) current = { ...current, version: 8 };
   if (current.version !== SAVE_VERSION) return null;
   return repair(current, now);
 }

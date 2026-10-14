@@ -2,26 +2,39 @@ import {
   buyItem,
   collectTable,
   fireStaff,
+  buyExterior,
+  expandRestaurant,
   hireStaff,
-  moveItem,
+  moveExterior,
+  pickUpTrash,
+  relocateItem,
+  updateSign,
+  sellExterior,
   sellItem,
-  setStoveRecipe,
+  upgradeItem,
   type ActionResult,
 } from './game/actions';
 import { STEP_MS } from './game/config';
-import { getItemDef, isDishId, isItemId, isStaffRole, STAFF_DEFS } from './game/data';
+import { getExteriorDef, isExteriorId, zoneOf, type ExteriorZone } from './game/exterior';
+import { getItemDef, isItemId, isStaffRole, STAFF_DEFS } from './game/data';
 import { advance, type GameEvent } from './game/engine';
 import { levelFromXp } from './game/levels';
 import { deserialize, exportSave, MAX_SAVE_CHARS, parseGameState } from './game/save';
-import { itemAt } from './game/selectors';
+import { exteriorAt, findItem, itemAt, trashAt, unreachableItems } from './game/selectors';
 import type { GameState } from './game/state';
 import { archiveSave, GUEST_SAVE_KEY, saveGame, userSaveKey } from './game/storage';
 import { api } from './net/api';
 import { CloudSync, type SyncStatus } from './net/cloud-sync';
 import type { StartingProgress } from './progress';
 import type { PublicUser, SaveRecord } from './shared/api';
+import { enableDrag } from './ui/drag';
+import { skyAt, type Phase, type Sky } from './ui/daynight';
+import { bump, confetti, confettiSmall, dropIn, flyCoin } from './ui/effects';
+import { openUpgradeDialog } from './ui/upgrade-dialog';
+import { openSignEditor } from './ui/sign-editor';
+import { mountExterior, ZONE_ROW, zoneFromRow } from './ui/exterior-view';
 import { formatNumber } from './ui/format';
-import { TABS, mountFloor, render, type Regions, type Tab, type UiState } from './ui/render';
+import { TABS, mountFloor, render, type Regions, type Tab, type UiState, type View } from './ui/render';
 
 const LOCAL_SAVE_INTERVAL_MS = 5_000;
 const CLOUD_SAVE_INTERVAL_MS = 15_000;
@@ -55,25 +68,52 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
   root.hidden = false;
 
   const floor = mountFloor(requireElement('floor'));
+  const exterior = mountExterior(requireElement('exterior'), floor.wall.querySelector('.wall__sign'), {
+    onEditSign: () => editSign(),
+    onMoveSign: (x) => {
+      apply(updateSign(state, { x }));
+      tick();
+    },
+  });
   const regions: Regions = {
     topbar: requireElement('topbar'),
     modebar: requireElement('modebar'),
     panel: requireElement('panel'),
-    modal: requireElement('modal'),
     toast: requireElement('toast'),
-    tiles: floor.tiles,
-    agentLayer: floor.agentLayer,
+    scene: requireElement('scene'),
+    floorView: floor,
+    exterior,
     agentElements: new Map(),
   };
   const ui: UiState = {
-    tab: 'counter',
+    view: 'interior',
+    inspectUid: null,
+    tab: 'orders',
     mode: { kind: 'play' },
-    recipeStoveUid: null,
     toast: null,
     floaters: [],
     account: { username: user.username, sync: 'saved' },
+    drag: null,
+    fullscreen: document.fullscreenEnabled ? document.fullscreenElement !== null : null,
   };
   const localKey = userSaveKey(user.username);
+  /** Hiệu ứng chờ chạy sau lần vẽ kế tiếp (cần vị trí phần tử mới nhất trên màn hình). */
+  let pendingEffects: Array<() => void> = [];
+  const afterRender = (effect: () => void): void => {
+    pendingEffects.push(effect);
+  };
+  const tileAt = (x: number, y: number): HTMLElement | undefined => regions.floorView.tiles[y * state.size.width + x];
+  const slotAt = (zone: ExteriorZone, slot: number): HTMLElement | null =>
+    regions.exterior.root.querySelector(`[data-action="ext-slot"][data-x="${slot}"][data-y="${ZONE_ROW[zone]}"]`);
+  const coinStat = (): Element | null => regions.topbar.querySelector('.stat--coins');
+
+  /** Đồng xu bay từ bàn lên ô xu, ô xu nảy khi tới nơi. */
+  function coinsFromTable(tableUid: string): void {
+    const table = findItem(state, tableUid);
+    const from = table && tileAt(table.x, table.y);
+    const to = coinStat();
+    if (from && to) flyCoin(from, to, () => bump(coinStat()));
+  }
   let lastAngryToastAt = 0;
   let loggingOut = false;
 
@@ -110,7 +150,6 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
     if (!serverState) return;
     state = advance(serverState, Date.now()).state;
     ui.mode = { kind: 'play' };
-    ui.recipeStoveUid = null;
     saveLocal();
     showToast('🔄 Tiến trình vừa được cập nhật từ thiết bị khác.');
   }
@@ -128,7 +167,10 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
     const before = levelFromXp(state.xp);
     const after = levelFromXp(next.xp);
     state = next;
-    if (after > before) showToast(`🎉 Lên cấp ${after}! Có thêm món mới, đồ mới và chỗ cho nhân viên.`);
+    if (after > before) {
+      showToast(`🎉 Lên cấp ${after}! Có thêm món mới, đồ mới và chỗ cho nhân viên.`);
+      afterRender(() => confetti());
+    }
   }
 
   function apply(result: ActionResult, successMessage?: string): boolean {
@@ -140,6 +182,42 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
     persist();
     if (successMessage) showToast(successMessage);
     return true;
+  }
+
+  /** Dời/đổi chỗ đồ vật; nhắc nếu việc này chặn lối đi của nhân viên hoặc khách. */
+  function relocate(uid: string, x: number, y: number): boolean {
+    const blockedBefore = unreachableItems(state).size;
+    const from = findItem(state, uid);
+    if (!apply(relocateItem(state, uid, x, y))) return false;
+    afterRender(() => {
+      dropIn(tileAt(x, y) ?? null);
+      // Đổi chỗ: món kia cũng vừa được dời về chỗ cũ.
+      if (from && itemAt(state, from.x, from.y)) dropIn(tileAt(from.x, from.y) ?? null);
+    });
+    if (unreachableItems(state).size > blockedBefore) {
+      showToast('⚠️ Có đồ bị chặn lối đi (🚫): nhân viên và khách không tới được. Hãy chừa đường đi nhé.');
+    }
+    return true;
+  }
+
+  function editSign(): void {
+    openSignEditor(state.sign, (draft) => {
+      const result = updateSign(state, draft);
+      if (!result.ok) return result.error;
+      apply(result, '🪧 Đã treo biển hiệu mới!');
+      tick();
+      return null;
+    });
+  }
+
+  function toggleFullscreen(): void {
+    const request = document.fullscreenElement
+      ? document.exitFullscreen()
+      : document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    request.catch((error: unknown) => {
+      console.warn('Không chuyển được chế độ toàn màn hình:', error);
+      showToast('Trình duyệt không cho phép toàn màn hình lúc này.');
+    });
   }
 
   function exportToFile(): void {
@@ -206,6 +284,7 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
     for (const event of events) {
       if (event.kind === 'paid') {
         ui.floaters.push({ tableUid: event.tableUid, amount: event.amount, expiresAt: now + FLOATER_MS });
+        afterRender(() => coinsFromTable(event.tableUid));
       } else if (now - lastAngryToastAt > ANGRY_TOAST_COOLDOWN_MS) {
         lastAngryToastAt = now;
         showToast('😠 Có khách chờ lâu quá nên bỏ về. Thuê thêm phục vụ hoặc nấu thêm món nhé!');
@@ -213,48 +292,119 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
     }
   }
 
+  let lastSkyPhase: Phase | null = null;
+
+  /** Báo khi trời chuyển ngày ↔ đêm (bỏ qua lần đầu mở game). */
+  function announceSky(sky: Sky): void {
+    if (lastSkyPhase && sky.phase !== lastSkyPhase) {
+      showToast(sky.phase === 'night' ? '🌙 Màn đêm buông xuống, phố lên đèn.' : '☀️ Bình minh rồi, một ngày mới bắt đầu!');
+    }
+    lastSkyPhase = sky.phase;
+  }
+
   function tick(): void {
     const now = Date.now();
+    const sky = skyAt(now);
+    announceSky(sky);
     const { state: next, events } = advance(state, now);
     commit(next);
     handleEvents(events, now);
     ui.floaters = ui.floaters.filter((f) => f.expiresAt > now);
     if (ui.toast && ui.toast.expiresAt <= now) ui.toast = null;
-    render(regions, state, ui);
+    const added = render(regions, state, ui, sky);
+    if (added.length) for (const tile of added) dropIn(tile);
+    const effects = pendingEffects;
+    pendingEffects = [];
+    for (const effect of effects) effect();
   }
 
   function handleTileClick(x: number, y: number): void {
     const { mode } = ui;
     const item = itemAt(state, x, y);
+    // Bấm chỗ khác thì bỏ chọn bàn/bếp đang xem.
+    if (!item || item.uid !== ui.inspectUid) ui.inspectUid = null;
 
     if (mode.kind === 'place') {
+      if (isExteriorId(mode.defId)) return;
       const def = getItemDef(mode.defId);
-      if (apply(buyItem(state, mode.defId, x, y), `Đã đặt ${def.name}.`)) ui.mode = { kind: 'play' };
+      if (apply(buyItem(state, mode.defId, x, y), `Đã đặt ${def.name}.`)) {
+        ui.mode = { kind: 'play' };
+        afterRender(() => dropIn(tileAt(x, y) ?? null));
+      }
       return;
     }
 
     if (mode.kind === 'edit') {
       if (!item && mode.selectedUid) {
-        if (apply(moveItem(state, mode.selectedUid, x, y))) ui.mode = { kind: 'edit', selectedUid: null };
+        if (relocate(mode.selectedUid, x, y)) ui.mode = { kind: 'edit', selectedUid: null };
       } else if (item) {
         ui.mode = { kind: 'edit', selectedUid: item.uid === mode.selectedUid ? null : item.uid };
       }
       return;
     }
 
-    if (!item) return;
+    if (!item) {
+      const trash = trashAt(state, x, y);
+      if (trash && apply(pickUpTrash(state, trash.id), '🧹 Đã nhặt rác.')) afterRender(() => bump(tileAt(x, y) ?? null));
+      return;
+    }
     const def = getItemDef(item.defId);
-    if (def.kind === 'stove') {
-      ui.recipeStoveUid = item.uid;
-    } else if (def.kind === 'table' && state.bills[item.uid] !== undefined) {
+    if (def.kind === 'table' && state.bills[item.uid] !== undefined) {
       const amount = state.bills[item.uid] ?? 0;
       if (apply(collectTable(state, item.uid))) {
         ui.floaters.push({ tableUid: item.uid, amount, expiresAt: Date.now() + FLOATER_MS });
+        afterRender(() => coinsFromTable(item.uid));
       }
+      return;
+    }
+    // Bấm bàn/bếp: chọn để xem và hiện nút ⬆️ nâng cấp; bấm lần nữa để bỏ chọn.
+    if (def.kind === 'table' || def.kind === 'stove') {
+      ui.inspectUid = ui.inspectUid === item.uid ? null : item.uid;
     }
   }
 
   const isTab = (value: unknown): value is Tab => TABS.some((tab) => tab === value);
+
+  /** Bấm một ô ngoại thất: đặt đồ vừa mua, hoặc chọn/dời đồ khi đang sắp xếp. */
+  function handleSlotClick(zone: ExteriorZone, slot: number): void {
+    const { mode } = ui;
+    const item = exteriorAt(state, zone, slot);
+    if (mode.kind === 'place') {
+      if (!isExteriorId(mode.defId)) return;
+      const def = getExteriorDef(mode.defId);
+      if (def.zone !== zone) {
+        showToast(def.zone === 'wall' ? `${def.name} treo trên tường mặt tiền.` : `${def.name} đặt trên vỉa hè.`);
+        return;
+      }
+      if (apply(buyExterior(state, mode.defId, slot), `Đã đặt ${def.name}.`)) {
+        ui.mode = { kind: 'play' };
+        afterRender(() => dropIn(slotAt(zone, slot)));
+      }
+      return;
+    }
+    if (mode.kind === 'edit') {
+      const selected = mode.selectedUid ? state.exterior.find((e) => e.uid === mode.selectedUid) : undefined;
+      if (selected && !item) {
+        if (apply(moveExterior(state, selected.uid, slot))) {
+          ui.mode = { kind: 'edit', selectedUid: null };
+          afterRender(() => dropIn(slotAt(zone, slot)));
+        }
+      } else if (item) {
+        ui.mode = { kind: 'edit', selectedUid: item.uid === mode.selectedUid ? null : item.uid };
+      }
+      return;
+    }
+    if (item) showToast(`${getExteriorDef(item.defId).name} · ✨ +${getExteriorDef(item.defId).beauty}. Kéo để đổi chỗ.`);
+  }
+
+  function switchView(view: View): void {
+    if (ui.view === view) return;
+    ui.view = view;
+    ui.inspectUid = null;
+    // Đang đặt đồ của cảnh kia thì hủy cho khỏi nhầm.
+    if (ui.mode.kind === 'place' && isExteriorId(ui.mode.defId) !== (view === 'exterior')) ui.mode = { kind: 'play' };
+    if (ui.mode.kind === 'edit') ui.mode = { kind: 'edit', selectedUid: null };
+  }
 
   function handleAction(el: HTMLElement): void {
     const { dataset } = el;
@@ -262,22 +412,49 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
       case 'tile':
         handleTileClick(Number(dataset.x), Number(dataset.y));
         break;
-      case 'set-recipe': {
-        if (!ui.recipeStoveUid) break;
-        const dishId = isDishId(dataset.dish) ? dataset.dish : null;
-        if (apply(setStoveRecipe(state, ui.recipeStoveUid, dishId))) ui.recipeStoveUid = null;
+      case 'open-upgrade': {
+        const item = dataset.uid ? findItem(state, dataset.uid) : undefined;
+        if (!item) break;
+        openUpgradeDialog(state, item, (to) => {
+          const from = getItemDef(item.defId);
+          const result = upgradeItem(state, item.uid, to);
+          if (!result.ok) return result.error;
+          apply(result, `⬆️ Đã nâng cấp ${from.name} lên ${getItemDef(to).name}!`);
+          ui.inspectUid = null;
+          tick();
+          dropIn(tileAt(item.x, item.y) ?? null);
+          confettiSmall(tileAt(item.x, item.y) ?? null);
+          return null;
+        });
         break;
       }
-      case 'close-modal':
-        ui.recipeStoveUid = null;
+      case 'close-inspect':
+        ui.inspectUid = null;
+        break;
+      case 'ext-slot':
+        handleSlotClick(zoneFromRow(Number(dataset.y)), Number(dataset.x));
+        break;
+      case 'view':
+        if (dataset.view === 'interior' || dataset.view === 'exterior') switchView(dataset.view);
+        break;
+      case 'expand':
+        if (dataset.axis === 'width' || dataset.axis === 'height') {
+          apply(
+            expandRestaurant(state, dataset.axis),
+            dataset.axis === 'width' ? '🏗️ Nhà hàng rộng thêm 1 cột!' : '🏗️ Nhà hàng sâu thêm 1 hàng, cửa đã dời xuống!',
+          );
+        }
         break;
       case 'tab':
         if (isTab(dataset.tab)) ui.tab = dataset.tab;
         break;
       case 'buy':
         if (isItemId(dataset.item)) {
+          switchView('interior');
           ui.mode = { kind: 'place', defId: dataset.item };
-          ui.recipeStoveUid = null;
+        } else if (isExteriorId(dataset.item)) {
+          switchView('exterior');
+          ui.mode = { kind: 'place', defId: dataset.item };
         }
         break;
       case 'hire':
@@ -295,13 +472,23 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
       case 'toggle-edit':
         ui.mode = ui.mode.kind === 'edit' ? { kind: 'play' } : { kind: 'edit', selectedUid: null };
         break;
-      case 'sell':
-        if (ui.mode.kind === 'edit' && ui.mode.selectedUid && apply(sellItem(state, ui.mode.selectedUid), 'Đã bán.')) {
+      case 'sell': {
+        const uid = ui.mode.kind === 'edit' ? ui.mode.selectedUid : null;
+        if (!uid) break;
+        const outside = state.exterior.some((e) => e.uid === uid);
+        if (apply(outside ? sellExterior(state, uid) : sellItem(state, uid), 'Đã bán.')) {
           ui.mode = { kind: 'edit', selectedUid: null };
         }
         break;
+      }
       case 'cancel-mode':
         ui.mode = { kind: 'play' };
+        break;
+      case 'fullscreen':
+        toggleFullscreen();
+        break;
+      case 'edit-sign':
+        editSign();
         break;
       case 'export-save':
         exportToFile();
@@ -315,6 +502,41 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
     }
   }
 
+  // Kéo thả đồ ngoại thất giữa các ô cùng khu (tường ↔ tường, vỉa hè ↔ vỉa hè).
+  enableDrag(regions.exterior.slotsHost, {
+    cellSelector: '[data-action="ext-slot"]',
+    pickItem: (x, y) => (ui.mode.kind === 'place' ? null : (exteriorAt(state, zoneFromRow(y), x)?.uid ?? null)),
+    onDragChange: (drag) => {
+      ui.drag = drag;
+      render(regions, state, ui);
+    },
+    onDrop: (uid, to) => {
+      const item = state.exterior.find((e) => e.uid === uid);
+      if (!item || zoneFromRow(to.y) !== zoneOf(item) || item.slot === to.x) {
+        if (item && zoneFromRow(to.y) !== zoneOf(item)) showToast('Đồ treo tường chỉ đặt trên tường, đồ vỉa hè chỉ đặt trên vỉa hè.');
+        return;
+      }
+      if (apply(moveExterior(state, uid, to.x))) afterRender(() => dropIn(slotAt(zoneFromRow(to.y), to.x)));
+      if (ui.mode.kind === 'edit') ui.mode = { kind: 'edit', selectedUid: null };
+      tick();
+    },
+  });
+
+  enableDrag(floor.grid, {
+    pickItem: (x, y) => (ui.mode.kind === 'place' ? null : (itemAt(state, x, y)?.uid ?? null)),
+    onDragChange: (drag) => {
+      ui.drag = drag;
+      render(regions, state, ui);
+    },
+    onDrop: (uid, to) => {
+      const item = findItem(state, uid);
+      if (!item || (item.x === to.x && item.y === to.y)) return;
+      relocate(uid, to.x, to.y);
+      if (ui.mode.kind === 'edit') ui.mode = { kind: 'edit', selectedUid: null };
+      tick();
+    },
+  });
+
   document.addEventListener('click', (event) => {
     const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-action]') : null;
     if (!target || !root.contains(target) || (target instanceof HTMLButtonElement && target.disabled)) return;
@@ -322,9 +544,23 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
     tick();
   });
 
+  document.addEventListener('fullscreenchange', () => {
+    ui.fullscreen = document.fullscreenElement !== null;
+    tick();
+  });
+
+  // Phím F: bật/tắt toàn màn hình (bỏ qua khi đang gõ chữ, ví dụ tên biển hiệu).
+  document.addEventListener('keydown', (event) => {
+    const typing = event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable], dialog');
+    if (event.key.toLowerCase() !== 'f' || typing || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (ui.fullscreen === null) return;
+    event.preventDefault();
+    toggleFullscreen();
+  });
+
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
-    ui.recipeStoveUid = null;
+    ui.inspectUid = null;
     ui.mode = { kind: 'play' };
     tick();
   });

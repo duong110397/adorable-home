@@ -1,8 +1,10 @@
-import { BASE_SPAWN_MS, DOOR, START_COINS } from './config';
+import { BASE_SPAWN_MS, START_COINS } from './config';
 import type { DishId, ItemId } from './data';
-import type { Point } from './grid';
+import { BASE_GRID, doorOf, type GridSize, type Point } from './grid';
+import type { PlacedExterior } from './exterior';
+import { DEFAULT_SIGN, type Sign } from './sign';
 
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 8;
 
 export interface PlacedItem {
   readonly uid: string;
@@ -17,10 +19,14 @@ export interface Agent {
   path: Point[];
 }
 
-export type ChefTask =
-  | { kind: 'to-stove'; stoveUid: string }
-  | { kind: 'cooking'; stoveUid: string; dishId: DishId; remainingMs: number; totalMs: number }
-  | { kind: 'to-counter'; dishId: DishId; servings: number };
+/** Bếp đang nấu order của một khách. Có đầu bếp đứng thì nấu tốc độ thường, không có thì chậm gấp đôi. */
+export interface StoveJob {
+  customerId: string;
+  dishId: DishId;
+  /** Thời gian còn lại tính theo tốc độ có đầu bếp. */
+  remainingMs: number;
+  totalMs: number;
+}
 
 export type WaiterTask =
   | { kind: 'fetch'; customerId: string }
@@ -32,7 +38,8 @@ export interface Chef extends Agent {
   readonly id: string;
   readonly role: 'chef';
   readonly name: string;
-  task: ChefTask | null;
+  /** Bếp riêng của đầu bếp; đứng ngay trong ô bếp này. `null` khi chưa có bếp trống. */
+  stationUid: string | null;
 }
 
 export interface Waiter extends Agent {
@@ -42,11 +49,31 @@ export interface Waiter extends Agent {
   task: WaiterTask | null;
 }
 
-export type Staff = Chef | Waiter;
+export type JanitorTask = { kind: 'to-trash'; trashId: string } | { kind: 'sweeping'; trashId: string; remainingMs: number };
+
+export interface Janitor extends Agent {
+  readonly id: string;
+  readonly role: 'janitor';
+  readonly name: string;
+  task: JanitorTask | null;
+}
+
+export type Staff = Chef | Waiter | Janitor;
+
+export type TrashKind = 'paper' | 'peel' | 'spill' | 'can';
+
+/** Rác trên một ô sàn trống; không chắn đường đi nhưng làm giảm độ đẹp. */
+export interface Trash {
+  readonly id: string;
+  readonly kind: TrashKind;
+  x: number;
+  y: number;
+}
 
 export type CustomerPhase =
   | { kind: 'arriving' }
-  | { kind: 'waiting'; dishId: DishId; patienceMs: number }
+  /** Đã gọi món; `readyAt` = uid bếp đang để món đã nấu xong, chờ phục vụ ra lấy. */
+  | { kind: 'waiting'; dishId: DishId; patienceMs: number; readyAt: string | null }
   | { kind: 'eating'; dishId: DishId; remainingMs: number }
   | { kind: 'leaving'; mood: 'happy' | 'angry' };
 
@@ -61,19 +88,24 @@ export interface GameState {
   version: typeof SAVE_VERSION;
   coins: number;
   xp: number;
+  /** Kích thước sàn hiện tại (mở rộng được). */
+  size: GridSize;
   items: PlacedItem[];
-  /** Món được chọn cho từng bếp (theo uid bếp). Bếp không có món thì đầu bếp bỏ qua. */
-  stoveRecipes: Record<string, DishId>;
-  /** Số suất đang có trên quầy (đã trừ phần khách gọi). */
-  counter: Partial<Record<DishId, number>>;
+  /** Món đang nấu, theo uid bếp. */
+  stoveJobs: Record<string, StoveJob>;
   staff: Staff[];
   customers: Customer[];
   /** Bàn bẩn → tiền khách để lại, nhận khi dọn bàn. */
   bills: Record<string, number>;
+  trash: Trash[];
   spawnCooldownMs: number;
   lastUpdatedAt: number;
   nextUid: number;
   servedTotal: number;
+  /** Biển hiệu ngoài mặt tiền. */
+  sign: Sign;
+  /** Đồ trang trí ngoại thất (mặt tiền, vỉa hè). */
+  exterior: PlacedExterior[];
 }
 
 export function createInitialState(now: number): GameState {
@@ -81,27 +113,30 @@ export function createInitialState(now: number): GameState {
     version: SAVE_VERSION,
     coins: START_COINS,
     xp: 0,
+    size: { ...BASE_GRID },
     items: [
-      { uid: 'i1', defId: 'stove-gas', x: 0, y: 0 },
-      { uid: 'i2', defId: 'counter-wood', x: 3, y: 0 },
+      // Đầu bếp đứng ngay trong ô bếp; phục vụ lấy món ở ô phía trước (1,1).
+      { uid: 'i1', defId: 'stove-gas', x: 1, y: 0 },
       { uid: 'i3', defId: 'table-wood', x: 3, y: 3 },
       { uid: 'i4', defId: 'table-wood', x: 5, y: 3 },
       { uid: 'i5', defId: 'table-wood', x: 7, y: 3 },
       { uid: 'i6', defId: 'decor-plant', x: 9, y: 0 },
     ],
-    stoveRecipes: { i1: 'trung-chien' },
-    counter: {},
+    stoveJobs: {},
     staff: [
-      { id: 's7', role: 'chef', name: 'Lan', pos: { x: 1, y: 1 }, path: [], task: null },
+      { id: 's7', role: 'chef', name: 'Lan', pos: { x: 1, y: 0 }, path: [], stationUid: 'i1' },
       { id: 's8', role: 'waiter', name: 'Minh', pos: { x: 4, y: 1 }, path: [], task: null },
     ],
     customers: [],
     bills: {},
+    trash: [],
     spawnCooldownMs: BASE_SPAWN_MS,
     lastUpdatedAt: now,
     nextUid: 9,
     servedTotal: 0,
+    sign: { ...DEFAULT_SIGN },
+    exterior: [],
   };
 }
 
-export const doorPoint = (): Point => ({ x: DOOR.x, y: DOOR.y });
+export const doorPoint = (state: Pick<GameState, 'size'>): Point => doorOf(state.size);

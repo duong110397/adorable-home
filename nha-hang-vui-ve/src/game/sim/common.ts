@@ -35,12 +35,16 @@ export function moveAlong(agent: Agent, speed: number, dtMs: number): boolean {
   return agent.path.length === 0;
 }
 
-export function customerPayment(dish: Dish, beauty: number): number {
-  return Math.round(dish.pricePerServing * (1 + beauty / 100));
+/** Tiền khách trả: giá món, cộng tiền boa theo độ đẹp và theo hạng bàn (`tableBonus`, 0.2 = +20%). */
+export function customerPayment(dish: Dish, beauty: number, tableBonus = 0): number {
+  return Math.round(dish.price * (1 + beauty / 100) * (1 + tableBonus));
 }
 
-export function depositDish(state: GameState, dishId: DishId, servings: number): void {
-  state.counter[dishId] = (state.counter[dishId] ?? 0) + servings;
+/** Món của khách đã nấu xong, để trên bếp `stoveUid` chờ phục vụ. Khách đã bỏ về thì món bị bỏ. */
+export function markOrderReady(state: GameState, customerId: string, dishId: DishId, stoveUid: string): void {
+  const customer = state.customers.find((c) => c.id === customerId);
+  if (customer?.phase.kind !== 'waiting') return;
+  customer.phase.readyAt = stoveUid;
   state.xp += getDish(dishId).xp;
 }
 

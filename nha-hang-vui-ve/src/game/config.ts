@@ -1,8 +1,3 @@
-export const GRID_WIDTH = 10;
-export const GRID_HEIGHT = 7;
-/** Ô cửa ra vào: khách và nhân viên mới xuất hiện ở đây, không đặt đồ được. */
-export const DOOR = { x: 0, y: GRID_HEIGHT - 1 } as const;
-
 export const START_COINS = 200;
 
 /** Bước mô phỏng cố định. */
@@ -21,10 +16,16 @@ export const BASE_SPAWN_MS = 6_000;
 export const MIN_SPAWN_MS = 1_500;
 export const RETRY_SPAWN_MS = 1_000;
 
-/** Đầu bếp ngừng nấu một món khi quầy còn từ (số suất × hệ số này) trở lên. */
-export const STOCK_CAP_BATCHES = 2;
-
 export const SELL_REFUND_RATIO = 0.5;
 export const SERVE_XP = 1;
 /** Mỗi nhân viên cùng vai trò thuê thêm sẽ đắt hơn 50%. */
 export const STAFF_PRICE_GROWTH = 0.5;
+
+/** Rác: khả năng khách để lại rác khi ra về (ăn xong / bực bỏ về). */
+export const TRASH_CHANCE_HAPPY = 0.35;
+export const TRASH_CHANCE_ANGRY = 0.6;
+export const MAX_TRASH = 15;
+/** Mỗi mẩu rác trừ độ đẹp; tổng độ đẹp không xuống dưới mức tối thiểu. */
+export const TRASH_BEAUTY_PENALTY = 3;
+export const MIN_EFFECTIVE_BEAUTY = -40;
+export const SWEEP_MS = 1_500;
