@@ -51,9 +51,16 @@ function isAdjacent(a: Point, b: Point): boolean {
 
 /**
  * BFS trên lưới, né các ô bị chặn. Trả về danh sách ô cần đi qua (không gồm ô xuất phát),
- * hoặc `null` nếu không có đường.
+ * hoặc `null` nếu không có đường. `canStep` (tuỳ chọn) chặn thêm từng bước đi giữa hai ô
+ * kề nhau, ví dụ không cho xuyên vách phòng.
  */
-export function findPath(grid: WalkGrid, from: Point, to: Point, goal: PathGoal): Point[] | null {
+export function findPath(
+  grid: WalkGrid,
+  from: Point,
+  to: Point,
+  goal: PathGoal,
+  canStep?: (from: Point, to: Point) => boolean,
+): Point[] | null {
   const start = { x: Math.round(from.x), y: Math.round(from.y) };
   const reached = (p: Point) => (goal === 'enter' ? p.x === to.x && p.y === to.y : isAdjacent(p, to));
   if (reached(start)) return [];
@@ -69,6 +76,7 @@ export function findPath(grid: WalkGrid, from: Point, to: Point, goal: PathGoal)
       if (!isInside(grid, next.x, next.y) || cameFrom.has(key)) continue;
       const isTarget = goal === 'enter' && next.x === to.x && next.y === to.y;
       if (grid.blocked.has(key) && !isTarget) continue;
+      if (canStep && !canStep(current, next)) continue;
 
       cameFrom.set(key, current);
       if (reached(next)) return reconstruct(cameFrom, next);

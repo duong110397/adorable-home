@@ -1,5 +1,6 @@
 import { MAX_TRASH, TRASH_CHANCE_ANGRY, TRASH_CHANCE_HAPPY } from '../config';
-import { isDoorTile, isInside, neighbors, type Point } from '../grid';
+import { itemNeighbors } from '../footprint';
+import { isDoorTile, isInside, type Point } from '../grid';
 import { findItem, itemAt, trashAt } from '../selectors';
 import type { Customer, GameState, TrashKind } from '../state';
 import { pick, type Rng } from './common';
@@ -17,7 +18,7 @@ export function maybeLitter(state: GameState, customer: Customer, mood: 'happy' 
   if (rng() >= (mood === 'happy' ? TRASH_CHANCE_HAPPY : TRASH_CHANCE_ANGRY)) return;
   const table = findItem(state, customer.tableUid);
   if (!table) return;
-  const spots = neighbors(table).filter((p) => canHoldTrash(state, p));
+  const spots = itemNeighbors(table).filter((p) => canHoldTrash(state, p));
   if (spots.length === 0) return;
   const spot = pick(spots, rng);
   state.trash.push({ id: `t${state.nextUid++}`, kind: pick(TRASH_KINDS, rng), x: spot.x, y: spot.y });

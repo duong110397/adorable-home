@@ -1,4 +1,5 @@
 import { getItemDef } from './data';
+import { coversTile } from './footprint';
 import { isDoorTile, isInside, tileKey, type GridSize, type Point } from './grid';
 import type { GameState, PlacedItem } from './state';
 
@@ -24,7 +25,7 @@ function stationError(state: Layout, stove: Point, ignoreUid?: string): string |
   const front = pickupSpot(stove);
   if (!isInside(state.size, front.x, front.y)) return 'Bếp cần một ô trống phía trước để phục vụ lấy món (không đặt ở hàng dưới cùng).';
   if (isDoorTile(state.size, front.x, front.y)) return 'Chỗ lấy món phía trước bếp không được trùng cửa ra vào.';
-  if (state.items.some((item) => item.uid !== ignoreUid && item.x === front.x && item.y === front.y)) {
+  if (state.items.some((item) => item.uid !== ignoreUid && coversTile(item, front.x, front.y))) {
     return 'Ô phía trước bếp phải để trống để phục vụ lấy món.';
   }
   return null;
@@ -57,7 +58,7 @@ export function relocateInvalidStoves(items: PlacedItem[], size: GridSize): numb
     candidates.sort((a, b) => manhattan(a, original) - manhattan(b, original));
 
     const target = candidates.find((p) => {
-      if (isDoorTile(size, p.x, p.y) || items.some((i) => i.uid !== stove.uid && i.x === p.x && i.y === p.y)) return false;
+      if (isDoorTile(size, p.x, p.y) || items.some((i) => i.uid !== stove.uid && coversTile(i, p.x, p.y))) return false;
       const probe = { ...stove, x: p.x, y: p.y };
       return !stationError(layout, probe, stove.uid) && !onOtherStation(items, probe);
     });

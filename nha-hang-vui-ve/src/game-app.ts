@@ -8,14 +8,22 @@ import {
   moveExterior,
   pickUpTrash,
   relocateItem,
+  rotateItem,
   updateSign,
   sellExterior,
   sellItem,
   upgradeItem,
   type ActionResult,
 } from './game/actions';
+import { buildHotel, cleanRoom, fireHotelStaff, hireHotelStaff, openRoom, upgradeRoom } from './game/hotel/actions';
+import { isHotelStaffRole } from './game/hotel/config';
+import { hotelLayout, roomAt } from './game/hotel/layout';
+import { roomLabel } from './ui/hotel-panel';
+import { buildSpa, changeTowels, fireTherapist, hireTherapist, openCabin, toggleSpecialService, upgradeCabin } from './game/spa/actions';
+import { cabinLabel, suiteAt } from './game/spa/layout';
+import { isTherapistGender } from './game/spa/config';
 import { STEP_MS } from './game/config';
-import { getExteriorDef, isExteriorId, zoneOf, type ExteriorZone } from './game/exterior';
+import { getExteriorDef, isExteriorId, type ExteriorZone } from './game/exterior';
 import { getItemDef, isItemId, isStaffRole, STAFF_DEFS } from './game/data';
 import { advance, type GameEvent } from './game/engine';
 import { levelFromXp } from './game/levels';
@@ -27,14 +35,13 @@ import { api } from './net/api';
 import { CloudSync, type SyncStatus } from './net/cloud-sync';
 import type { StartingProgress } from './progress';
 import type { PublicUser, SaveRecord } from './shared/api';
-import { enableDrag } from './ui/drag';
 import { skyAt, type Phase, type Sky } from './ui/daynight';
-import { bump, confetti, confettiSmall, dropIn, flyCoin } from './ui/effects';
+import { bump, confetti, confettiSmall, flyCoin } from './ui/effects';
 import { openUpgradeDialog } from './ui/upgrade-dialog';
 import { openSignEditor } from './ui/sign-editor';
-import { mountExterior, ZONE_ROW, zoneFromRow } from './ui/exterior-view';
 import { formatNumber } from './ui/format';
-import { TABS, mountFloor, render, type Regions, type Tab, type UiState, type View } from './ui/render';
+import { TABS, isUpperFloor, render, type Regions, type Mode, type Tab, type UiState, type View } from './ui/render';
+import { Scene3D, type Scene3DHandlers } from './ui/three/scene3d';
 
 const LOCAL_SAVE_INTERVAL_MS = 5_000;
 const CLOUD_SAVE_INTERVAL_MS = 15_000;
@@ -67,23 +74,11 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
   const root = requireElement('app');
   root.hidden = false;
 
-  const floor = mountFloor(requireElement('floor'));
-  const exterior = mountExterior(requireElement('exterior'), floor.wall.querySelector('.wall__sign'), {
-    onEditSign: () => editSign(),
-    onMoveSign: (x) => {
-      apply(updateSign(state, { x }));
-      tick();
-    },
-  });
   const regions: Regions = {
     topbar: requireElement('topbar'),
     modebar: requireElement('modebar'),
     panel: requireElement('panel'),
     toast: requireElement('toast'),
-    scene: requireElement('scene'),
-    floorView: floor,
-    exterior,
-    agentElements: new Map(),
   };
   const ui: UiState = {
     view: 'interior',
@@ -93,27 +88,95 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
     toast: null,
     floaters: [],
     account: { username: user.username, sync: 'saved' },
-    drag: null,
+    inspectRoomId: null,
+    roomFloaters: [],
     fullscreen: document.fullscreenEnabled ? document.fullscreenElement !== null : null,
   };
   const localKey = userSaveKey(user.username);
-  /** Hiệu ứng chờ chạy sau lần vẽ kế tiếp (cần vị trí phần tử mới nhất trên màn hình). */
+  /** Hiệu ứng chờ chạy sau lần vẽ kế tiếp (cần vị trí mới nhất trên màn hình). */
   let pendingEffects: Array<() => void> = [];
   const afterRender = (effect: () => void): void => {
     pendingEffects.push(effect);
   };
-  const tileAt = (x: number, y: number): HTMLElement | undefined => regions.floorView.tiles[y * state.size.width + x];
-  const slotAt = (zone: ExteriorZone, slot: number): HTMLElement | null =>
-    regions.exterior.root.querySelector(`[data-action="ext-slot"][data-x="${slot}"][data-y="${ZONE_ROW[zone]}"]`);
+
+  const sceneHost = requireElement('scene');
+  const scene3d = createScene(sceneHost, {
+    onTileClick: (x, y) => {
+      if (ui.view === 'hotel') handleHotelClick(x, y);
+      else if (ui.view === 'spa') handleSpaClick(x, y);
+      else handleTileClick(x, y);
+      tick();
+    },
+    onSlotClick: (zone, slot) => {
+      handleSlotClick(zone, slot);
+      tick();
+    },
+    onEditSign: () => editSign(),
+    onMoveSign: (x) => {
+      apply(updateSign(state, { x }));
+      tick();
+    },
+  });
+
+  /**
+   * Điểm trên màn hình ứng với ô (x, y) trong cảnh 3D, để chạy hiệu ứng xu bay/pháo giấy.
+   * Khi xem ngoại thất thì sàn bị mặt tiền che, nên không có điểm neo.
+   */
+  const fxTile = (x: number, y: number): Element | null => (ui.view === 'interior' ? (scene3d?.anchorAt(x, y) ?? null) : null);
+  const dropAt = (x: number, y: number): void => scene3d?.dropIn(x, y);
+  const dropAtSlot = (zone: ExteriorZone, slot: number): void => scene3d?.dropInSlot(zone, slot);
   const coinStat = (): Element | null => regions.topbar.querySelector('.stat--coins');
 
   /** Đồng xu bay từ bàn lên ô xu, ô xu nảy khi tới nơi. */
   function coinsFromTable(tableUid: string): void {
     const table = findItem(state, tableUid);
-    const from = table && tileAt(table.x, table.y);
+    const from = table && fxTile(table.x, table.y);
     const to = coinStat();
     if (from && to) flyCoin(from, to, () => bump(coinStat()));
+    else bump(coinStat());
   }
+  /** Đồng xu bay từ phòng vừa trả tiền lên ô xu (khi đang xem đúng tầng có phòng đó). */
+  function coinsFromRoom(floor: 'hotel' | 'spa', roomId: string): void {
+    const from = ui.view === floor ? (scene3d?.anchorAtRoom(floor, roomId) ?? null) : null;
+    const to = coinStat();
+    if (from && to) flyCoin(from, to, () => bump(coinStat()));
+    else bump(coinStat());
+  }
+
+  /** Bấm một ô trên tầng 2: phòng bẩn thì tự dọn, phòng khác thì chọn để xem / mở / nâng hạng. */
+  function handleHotelClick(x: number, y: number): void {
+    if (!state.hotel) return;
+    const slot = roomAt(hotelLayout(state.size), x, y);
+    if (!slot) {
+      ui.inspectRoomId = null;
+      return;
+    }
+    const room = state.hotel.rooms[slot.id];
+    const claimed = state.hotel.staff.some((s) => s.role === 'housekeeper' && s.task?.roomId === slot.id);
+    if (room?.dirty && !claimed) {
+      apply(cleanRoom(state, slot.id), '🧺 Đã dọn phòng.');
+      return;
+    }
+    ui.inspectRoomId = ui.inspectRoomId === slot.id ? null : slot.id;
+  }
+
+  /** Bấm một ô trên tầng 3: suite chờ thay khăn thì tự thay, suite khác thì chọn để xem / mở / nâng hạng. */
+  function handleSpaClick(x: number, y: number): void {
+    if (!state.spa) return;
+    const slot = suiteAt(hotelLayout(state.size), x, y);
+    if (!slot) {
+      ui.inspectRoomId = null;
+      return;
+    }
+    const cabin = state.spa.cabins[slot.id];
+    const claimed = state.spa.staff.some((s) => s.task?.cabinId === slot.id && (s.task.kind === 'to-towels' || s.task.kind === 'towels'));
+    if (cabin?.dirty && !claimed) {
+      apply(changeTowels(state, slot.id), '🧺 Đã thay khăn.');
+      return;
+    }
+    ui.inspectRoomId = ui.inspectRoomId === slot.id ? null : slot.id;
+  }
+
   let lastAngryToastAt = 0;
   let loggingOut = false;
 
@@ -190,14 +253,19 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
     const from = findItem(state, uid);
     if (!apply(relocateItem(state, uid, x, y))) return false;
     afterRender(() => {
-      dropIn(tileAt(x, y) ?? null);
+      dropAt(x, y);
       // Đổi chỗ: món kia cũng vừa được dời về chỗ cũ.
-      if (from && itemAt(state, from.x, from.y)) dropIn(tileAt(from.x, from.y) ?? null);
+      if (from && itemAt(state, from.x, from.y)) dropAt(from.x, from.y);
     });
     if (unreachableItems(state).size > blockedBefore) {
       showToast('⚠️ Có đồ bị chặn lối đi (🚫): nhân viên và khách không tới được. Hãy chừa đường đi nhé.');
     }
     return true;
+  }
+
+  /** Xoay bàn/đồ trang trí 90°. */
+  function rotate(uid: string): void {
+    apply(rotateItem(state, uid));
   }
 
   function editSign(): void {
@@ -285,9 +353,21 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
       if (event.kind === 'paid') {
         ui.floaters.push({ tableUid: event.tableUid, amount: event.amount, expiresAt: now + FLOATER_MS });
         afterRender(() => coinsFromTable(event.tableUid));
+      } else if (event.kind === 'room-paid') {
+        ui.roomFloaters.push({ floor: 'hotel', roomId: event.roomId, amount: event.amount, expiresAt: now + FLOATER_MS });
+        afterRender(() => coinsFromRoom('hotel', event.roomId));
+      } else if (event.kind === 'spa-paid') {
+        ui.roomFloaters.push({ floor: 'spa', roomId: event.cabinId, amount: event.amount, expiresAt: now + FLOATER_MS });
+        afterRender(() => coinsFromRoom('spa', event.cabinId));
       } else if (now - lastAngryToastAt > ANGRY_TOAST_COOLDOWN_MS) {
         lastAngryToastAt = now;
-        showToast('😠 Có khách chờ lâu quá nên bỏ về. Thuê thêm phục vụ hoặc nấu thêm món nhé!');
+        showToast(
+          event.kind === 'hotel-angry'
+            ? '😠 Khách thuê phòng chờ ở quầy lâu quá nên bỏ về. Kiểm tra lễ tân nhé!'
+            : event.kind === 'spa-angry'
+              ? '😠 Cặp đôi nằm chờ massage lâu quá nên bỏ về. Thuê thêm kỹ thuật viên nhé!'
+              : '😠 Có khách chờ lâu quá nên bỏ về. Thuê thêm phục vụ hoặc nấu thêm món nhé!',
+        );
       }
     }
   }
@@ -310,12 +390,29 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
     commit(next);
     handleEvents(events, now);
     ui.floaters = ui.floaters.filter((f) => f.expiresAt > now);
+    ui.roomFloaters = ui.roomFloaters.filter((f) => f.expiresAt > now);
     if (ui.toast && ui.toast.expiresAt <= now) ui.toast = null;
-    const added = render(regions, state, ui, sky);
-    if (added.length) for (const tile of added) dropIn(tile);
+    render(regions, state, ui, sky);
+    scene3d?.sync(state, ui, sky);
     const effects = pendingEffects;
     pendingEffects = [];
     for (const effect of effects) effect();
+  }
+
+  /** Đặt xong / hủy đặt đồ: mua trong lúc sắp xếp thì quay lại sắp xếp, không thì về chơi. */
+  function afterPlace(mode: Mode): Mode {
+    return mode.kind === 'place' && mode.fromEdit ? { kind: 'edit', selectedUid: null } : { kind: 'play' };
+  }
+
+  /** Đang ở chế độ sắp xếp (kể cả đang đặt món vừa mua trong lúc sắp xếp). */
+  function arranging(): boolean {
+    return ui.mode.kind === 'edit' || (ui.mode.kind === 'place' && ui.mode.fromEdit === true);
+  }
+
+  function toggleArrange(): void {
+    if (isUpperFloor(ui.view)) return;
+    ui.inspectUid = null;
+    ui.mode = arranging() ? { kind: 'play' } : { kind: 'edit', selectedUid: null };
   }
 
   function handleTileClick(x: number, y: number): void {
@@ -328,8 +425,8 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
       if (isExteriorId(mode.defId)) return;
       const def = getItemDef(mode.defId);
       if (apply(buyItem(state, mode.defId, x, y), `Đã đặt ${def.name}.`)) {
-        ui.mode = { kind: 'play' };
-        afterRender(() => dropIn(tileAt(x, y) ?? null));
+        ui.mode = afterPlace(mode);
+        afterRender(() => dropAt(x, y));
       }
       return;
     }
@@ -345,7 +442,7 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
 
     if (!item) {
       const trash = trashAt(state, x, y);
-      if (trash && apply(pickUpTrash(state, trash.id), '🧹 Đã nhặt rác.')) afterRender(() => bump(tileAt(x, y) ?? null));
+      if (trash && apply(pickUpTrash(state, trash.id), '🧹 Đã nhặt rác.')) afterRender(() => bump(fxTile(x, y)));
       return;
     }
     const def = getItemDef(item.defId);
@@ -377,8 +474,8 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
         return;
       }
       if (apply(buyExterior(state, mode.defId, slot), `Đã đặt ${def.name}.`)) {
-        ui.mode = { kind: 'play' };
-        afterRender(() => dropIn(slotAt(zone, slot)));
+        ui.mode = afterPlace(mode);
+        afterRender(() => dropAtSlot(zone, slot));
       }
       return;
     }
@@ -387,7 +484,7 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
       if (selected && !item) {
         if (apply(moveExterior(state, selected.uid, slot))) {
           ui.mode = { kind: 'edit', selectedUid: null };
-          afterRender(() => dropIn(slotAt(zone, slot)));
+          afterRender(() => dropAtSlot(zone, slot));
         }
       } else if (item) {
         ui.mode = { kind: 'edit', selectedUid: item.uid === mode.selectedUid ? null : item.uid };
@@ -401,6 +498,9 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
     if (ui.view === view) return;
     ui.view = view;
     ui.inspectUid = null;
+    ui.inspectRoomId = null;
+    // Tầng 2, 3 không có đặt/dời đồ tự do: về chế độ chơi.
+    if (isUpperFloor(view)) ui.mode = { kind: 'play' };
     // Đang đặt đồ của cảnh kia thì hủy cho khỏi nhầm.
     if (ui.mode.kind === 'place' && isExteriorId(ui.mode.defId) !== (view === 'exterior')) ui.mode = { kind: 'play' };
     if (ui.mode.kind === 'edit') ui.mode = { kind: 'edit', selectedUid: null };
@@ -422,20 +522,82 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
           apply(result, `⬆️ Đã nâng cấp ${from.name} lên ${getItemDef(to).name}!`);
           ui.inspectUid = null;
           tick();
-          dropIn(tileAt(item.x, item.y) ?? null);
-          confettiSmall(tileAt(item.x, item.y) ?? null);
+          dropAt(item.x, item.y);
+          confettiSmall(fxTile(item.x, item.y));
           return null;
         });
+        break;
+      }
+      case 'rotate':
+        if (dataset.uid) rotate(dataset.uid);
+        break;
+      case 'build-hotel':
+        if (apply(buildHotel(state), '🏨 Đã xây tầng 2! Bấm vào một phòng để mở, rồi thuê lễ tân để đón khách.')) switchView('hotel');
+        break;
+      case 'open-room':
+        if (dataset.room && apply(openRoom(state, dataset.room), `🛏️ Đã mở ${roomLabel(dataset.room).toLowerCase()}!`)) ui.inspectRoomId = dataset.room;
+        break;
+      case 'upgrade-room':
+        if (dataset.room) apply(upgradeRoom(state, dataset.room), `⬆️ Đã nâng hạng ${roomLabel(dataset.room).toLowerCase()}!`);
+        break;
+      case 'clean-room':
+        if (dataset.room) apply(cleanRoom(state, dataset.room), '🧺 Đã dọn phòng.');
+        break;
+      case 'inspect-room':
+        if (dataset.room) {
+          switchView('hotel');
+          ui.inspectRoomId = dataset.room;
+        }
+        break;
+      case 'close-room':
+        ui.inspectRoomId = null;
+        break;
+      case 'build-spa':
+        if (apply(buildSpa(state), '💆 Đã xây tầng 3 spa! Bấm vào một phòng để mở, rồi thuê kỹ thuật viên để đón khách.')) switchView('spa');
+        break;
+      case 'open-cabin':
+        if (dataset.room && apply(openCabin(state, dataset.room), `💆 Đã mở ${cabinLabel(dataset.room).toLowerCase()}!`)) ui.inspectRoomId = dataset.room;
+        break;
+      case 'upgrade-cabin':
+        if (dataset.room) apply(upgradeCabin(state, dataset.room), `⬆️ Đã nâng hạng ${cabinLabel(dataset.room).toLowerCase()}!`);
+        break;
+      case 'change-towels':
+        if (dataset.room) apply(changeTowels(state, dataset.room), '🧺 Đã thay khăn.');
+        break;
+      case 'inspect-cabin':
+        if (dataset.room) {
+          switchView('spa');
+          ui.inspectRoomId = dataset.room;
+        }
+        break;
+      case 'toggle-special': {
+        const on = !state.spa?.specialService;
+        apply(toggleSpecialService(state), on ? '🔞 Đã bật dịch vụ đặc biệt.' : 'Đã tắt dịch vụ đặc biệt.');
+        break;
+      }
+      case 'hire-therapist':
+        if (isTherapistGender(dataset.gender)) {
+          apply(hireTherapist(state, dataset.gender), dataset.gender === 'female' ? 'Đã thuê kỹ thuật viên nữ mới!' : 'Đã thuê kỹ thuật viên nam mới!');
+        }
+        break;
+      case 'fire-therapist': {
+        const member = state.spa?.staff.find((s) => s.id === dataset.staff);
+        if (member && window.confirm(`Cho ${member.name} nghỉ việc? Tiền thuê không được hoàn lại.`)) apply(fireTherapist(state, member.id));
+        break;
+      }
+      case 'hire-hotel':
+        if (isHotelStaffRole(dataset.role)) apply(hireHotelStaff(state, dataset.role), 'Đã thuê nhân viên khách sạn mới!');
+        break;
+      case 'fire-hotel': {
+        const member = state.hotel?.staff.find((s) => s.id === dataset.staff);
+        if (member && window.confirm(`Cho ${member.name} nghỉ việc? Tiền thuê không được hoàn lại.`)) apply(fireHotelStaff(state, member.id));
         break;
       }
       case 'close-inspect':
         ui.inspectUid = null;
         break;
-      case 'ext-slot':
-        handleSlotClick(zoneFromRow(Number(dataset.y)), Number(dataset.x));
-        break;
       case 'view':
-        if (dataset.view === 'interior' || dataset.view === 'exterior') switchView(dataset.view);
+        if (dataset.view === 'interior' || dataset.view === 'exterior' || dataset.view === 'hotel' || dataset.view === 'spa') switchView(dataset.view);
         break;
       case 'expand':
         if (dataset.axis === 'width' || dataset.axis === 'height') {
@@ -448,15 +610,18 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
       case 'tab':
         if (isTab(dataset.tab)) ui.tab = dataset.tab;
         break;
-      case 'buy':
+      case 'buy': {
+        // Mua trong lúc sắp xếp: đặt xong thì vẫn ở chế độ sắp xếp.
+        const fromEdit = arranging();
         if (isItemId(dataset.item)) {
           switchView('interior');
-          ui.mode = { kind: 'place', defId: dataset.item };
+          ui.mode = { kind: 'place', defId: dataset.item, fromEdit };
         } else if (isExteriorId(dataset.item)) {
           switchView('exterior');
-          ui.mode = { kind: 'place', defId: dataset.item };
+          ui.mode = { kind: 'place', defId: dataset.item, fromEdit };
         }
         break;
+      }
       case 'hire':
         if (isStaffRole(dataset.role)) {
           apply(hireStaff(state, dataset.role), `Đã thuê ${STAFF_DEFS[dataset.role].title.toLowerCase()} mới!`);
@@ -470,7 +635,7 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
         break;
       }
       case 'toggle-edit':
-        ui.mode = ui.mode.kind === 'edit' ? { kind: 'play' } : { kind: 'edit', selectedUid: null };
+        toggleArrange();
         break;
       case 'sell': {
         const uid = ui.mode.kind === 'edit' ? ui.mode.selectedUid : null;
@@ -482,7 +647,7 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
         break;
       }
       case 'cancel-mode':
-        ui.mode = { kind: 'play' };
+        ui.mode = afterPlace(ui.mode);
         break;
       case 'fullscreen':
         toggleFullscreen();
@@ -501,41 +666,6 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
         break;
     }
   }
-
-  // Kéo thả đồ ngoại thất giữa các ô cùng khu (tường ↔ tường, vỉa hè ↔ vỉa hè).
-  enableDrag(regions.exterior.slotsHost, {
-    cellSelector: '[data-action="ext-slot"]',
-    pickItem: (x, y) => (ui.mode.kind === 'place' ? null : (exteriorAt(state, zoneFromRow(y), x)?.uid ?? null)),
-    onDragChange: (drag) => {
-      ui.drag = drag;
-      render(regions, state, ui);
-    },
-    onDrop: (uid, to) => {
-      const item = state.exterior.find((e) => e.uid === uid);
-      if (!item || zoneFromRow(to.y) !== zoneOf(item) || item.slot === to.x) {
-        if (item && zoneFromRow(to.y) !== zoneOf(item)) showToast('Đồ treo tường chỉ đặt trên tường, đồ vỉa hè chỉ đặt trên vỉa hè.');
-        return;
-      }
-      if (apply(moveExterior(state, uid, to.x))) afterRender(() => dropIn(slotAt(zoneFromRow(to.y), to.x)));
-      if (ui.mode.kind === 'edit') ui.mode = { kind: 'edit', selectedUid: null };
-      tick();
-    },
-  });
-
-  enableDrag(floor.grid, {
-    pickItem: (x, y) => (ui.mode.kind === 'place' ? null : (itemAt(state, x, y)?.uid ?? null)),
-    onDragChange: (drag) => {
-      ui.drag = drag;
-      render(regions, state, ui);
-    },
-    onDrop: (uid, to) => {
-      const item = findItem(state, uid);
-      if (!item || (item.x === to.x && item.y === to.y)) return;
-      relocate(uid, to.x, to.y);
-      if (ui.mode.kind === 'edit') ui.mode = { kind: 'edit', selectedUid: null };
-      tick();
-    },
-  });
 
   document.addEventListener('click', (event) => {
     const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-action]') : null;
@@ -558,10 +688,32 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
     toggleFullscreen();
   });
 
+  // Phím R: xoay đồ đang chọn (khi sắp xếp) hoặc bàn đang xem.
+  document.addEventListener('keydown', (event) => {
+    const typing = event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable], dialog');
+    if (event.key.toLowerCase() !== 'r' || typing || event.ctrlKey || event.metaKey || event.altKey) return;
+    const uid = ui.mode.kind === 'edit' ? ui.mode.selectedUid : ui.mode.kind === 'play' ? ui.inspectUid : null;
+    if (!uid || !findItem(state, uid)) return;
+    event.preventDefault();
+    rotate(uid);
+    tick();
+  });
+
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
     ui.inspectUid = null;
-    ui.mode = { kind: 'play' };
+    ui.inspectRoomId = null;
+    ui.mode = afterPlace(ui.mode);
+    tick();
+  });
+
+  // Phím E: bật/tắt chế độ sắp xếp nhà hàng.
+  document.addEventListener('keydown', (event) => {
+    const typing = event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable], dialog');
+    if (event.key.toLowerCase() !== 'e' || typing || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (isUpperFloor(ui.view)) return;
+    event.preventDefault();
+    toggleArrange();
     tick();
   });
 
@@ -577,4 +729,16 @@ export function startGameApp({ user, progress, storage }: GameAppOptions): void 
   window.setInterval(tick, STEP_MS);
   window.setInterval(saveLocal, LOCAL_SAVE_INTERVAL_MS);
   window.setInterval(() => cloud.queue(state), CLOUD_SAVE_INTERVAL_MS);
+}
+
+/** Dựng cảnh 3D; nếu trình duyệt không có WebGL thì báo lỗi ngay trong khung cảnh (game vẫn chạy). */
+function createScene(host: HTMLElement, handlers: Scene3DHandlers): Scene3D | null {
+  try {
+    return new Scene3D(host, handlers);
+  } catch (error) {
+    console.error('Không khởi tạo được cảnh 3D:', error);
+    host.innerHTML =
+      '<p class="scene3d__error">Trình duyệt này không hiển thị được đồ họa 3D (WebGL). Hãy bật tăng tốc phần cứng hoặc dùng trình duyệt khác.</p>';
+    return null;
+  }
 }

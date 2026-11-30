@@ -5,7 +5,7 @@ import {
   PATIENCE_MS,
   RETRY_SPAWN_MS,
 } from '../config';
-import { CUSTOMER_AVATARS, getDish } from '../data';
+import { cellsOf, CUSTOMER_AVATARS, getDish, getItemDef } from '../data';
 import { findPath, type Point } from '../grid';
 import { pickOrder } from '../orders';
 import {
@@ -13,11 +13,14 @@ import {
   isTableFree,
   itemsOfKind,
   effectiveBeauty,
+  seatedCustomer,
+  seatTile,
   tablePayBonus,
   waiterServing,
 } from '../selectors';
 import { doorPoint, type Customer, type GameState } from '../state';
 import { customerPayment, moveAlong, pick, type GameEvent, type Rng } from './common';
+import { sendCoupleUpstairs } from '../hotel/sim';
 import { maybeLitter } from './trash';
 
 function spawnIntervalMs(beauty: number, rng: Rng): number {
@@ -31,24 +34,38 @@ export function spawnCustomers(state: GameState, dtMs: number, rng: Rng): void {
   state.spawnCooldownMs = trySpawn(state, rng) ? spawnIntervalMs(effectiveBeauty(state), rng) : RETRY_SPAWN_MS;
 }
 
+/**
+ * Đón khách vào một bàn trống: bàn đơn 1 khách, bàn đôi một cặp đôi (2 khách vào cùng lúc,
+ * mỗi người một ghế). Cần có đường tới mọi ghế của bàn.
+ */
 function trySpawn(state: GameState, rng: Rng): boolean {
   const door = doorPoint(state);
   const blocked = blockedTiles(state);
   const options = itemsOfKind(state, 'table').flatMap((table) => {
     if (!isTableFree(state, table.uid)) return [];
-    const path = findPath(blocked, door, table, 'enter');
-    return path ? [{ table, path }] : [];
+    const seats = cellsOf(getItemDef(table.defId));
+    const paths: Point[][] = [];
+    for (let seat = 0; seat < seats; seat++) {
+      const path = findPath(blocked, door, seatTile(table, seat), 'enter');
+      if (!path) return [];
+      paths.push(path);
+    }
+    return [{ table, paths }];
   });
   if (options.length === 0) return false;
 
-  const { table, path } = pick(options, rng);
-  state.customers.push({
-    id: `c${state.nextUid++}`,
-    avatar: pick(CUSTOMER_AVATARS, rng),
-    tableUid: table.uid,
-    pos: door,
-    path,
-    phase: { kind: 'arriving' },
+  const { table, paths } = pick(options, rng);
+  paths.forEach((path, seat) => {
+    const customer: Customer = {
+      id: `c${state.nextUid++}`,
+      avatar: pick(CUSTOMER_AVATARS, rng),
+      tableUid: table.uid,
+      pos: door,
+      path,
+      phase: { kind: 'arriving' },
+    };
+    if (seat === 1) customer.seat = 1;
+    state.customers.push(customer);
   });
   return true;
 }
@@ -77,14 +94,18 @@ export function updateCustomers(state: GameState, dtMs: number, rng: Rng, events
       case 'eating':
         phase.remainingMs -= dtMs;
         if (phase.remainingMs <= 0) {
-          state.bills[customer.tableUid] = customerPayment(
-            getDish(phase.dishId),
-            effectiveBeauty(state),
-            tablePayBonus(state, customer.tableUid),
-          );
+          // Bàn đôi: tiền hai người cộng dồn, dọn bàn khi cả hai đã đi.
+          state.bills[customer.tableUid] =
+            (state.bills[customer.tableUid] ?? 0) +
+            customerPayment(getDish(phase.dishId), effectiveBeauty(state), tablePayBonus(state, customer.tableUid));
           state.servedTotal += 1;
           maybeLitter(state, customer, 'happy', rng);
           leave(state, customer, 'happy');
+          // Ăn no rồi thì cặp đôi lên tầng 2 thuê phòng (nếu khách sạn còn phòng).
+          // Bàn đôi: người ăn xong sau cùng mới rủ (cả cặp chỉ thuê một phòng).
+          if (!seatedCustomer(state, customer.tableUid) && sendCoupleUpstairs(state, rng)) {
+            for (const c of state.customers) if (c.tableUid === customer.tableUid && c.phase.kind === 'leaving') c.upstairs = true;
+          }
         }
         break;
       case 'leaving':

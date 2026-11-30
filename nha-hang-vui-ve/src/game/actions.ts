@@ -1,6 +1,7 @@
 import { SELL_REFUND_RATIO, SERVE_XP } from './config';
-import { getItemDef, STAFF_DEFS, STAFF_NAMES, upgradesFor, type ItemDef, type ItemId, type StaffRole } from './data';
-import { BASE_GRID, doorOf, findPath, isDoorTile, isInside, MAX_GRID, type GridSize, type Point } from './grid';
+import { cellsOf, getItemDef, STAFF_DEFS, STAFF_NAMES, upgradesFor, type ItemDef, type ItemId, type StaffRole } from './data';
+import { fitRotation, footprintError, itemTiles } from './footprint';
+import { BASE_GRID, doorOf, findPath, MAX_GRID, type GridSize, type Point } from './grid';
 import { levelFromXp } from './levels';
 import {
   blockedTiles,
@@ -12,14 +13,18 @@ import {
   nearestRoute,
   readyDishesAt,
   seatedCustomer,
+  seatTile,
+  staffCount,
   staffPrice,
 } from './selectors';
 import { getExteriorDef, isValidSlot, zoneOf, type ExteriorId } from './exterior';
+import { relayoutHotel } from './hotel/actions';
+import { relayoutSpa } from './spa/actions';
 import { collectBill } from './sim/common';
 import { removeTrash } from './sim/trash';
 import { clampSignX, isSignColor, isSignIcon, normalizeSignText, type Sign } from './sign';
 import { layoutError, pickupSpot } from './stations';
-import { doorPoint, type GameState, type PlacedItem, type Staff } from './state';
+import { doorPoint, type GameState, type PlacedItem, type Rotation, type Staff } from './state';
 
 export type ActionResult = { readonly ok: true; readonly state: GameState } | { readonly ok: false; readonly error: string };
 
@@ -30,59 +35,96 @@ export function sellPrice(def: ItemDef): number {
   return Math.floor(def.price * SELL_REFUND_RATIO);
 }
 
-function checkPlacement(state: GameState, x: number, y: number): string | null {
-  if (!isInside(state.size, x, y)) return 'Vị trí không hợp lệ.';
-  if (isDoorTile(state.size, x, y)) return 'Không đặt đồ chắn cửa ra vào.';
-  if (itemAt(state, x, y)) return 'Ô này đã có đồ.';
-  return null;
-}
-
 export function buyItem(prev: GameState, defId: ItemId, x: number, y: number): ActionResult {
   const def = getItemDef(defId);
   if (levelFromXp(prev.xp) < def.unlockLevel) return fail(`Cần cấp ${def.unlockLevel} để mua ${def.name}.`);
   if (prev.coins < def.price) return fail(`Không đủ xu để mua ${def.name}.`);
-  const placementError = checkPlacement(prev, x, y);
-  if (placementError) return fail(placementError);
+  // Đồ 2 ô: tự xoay cho vừa chỗ (ưu tiên nằm ngang sang phải).
+  const probe = { defId, x, y };
+  const rotation = fitRotation(prev.size, prev.items, probe);
+  if (rotation === null) return fail(footprintError(prev.size, prev.items, probe) ?? 'Vị trí không hợp lệ.');
 
   const state = structuredClone(prev);
   state.coins -= def.price;
-  state.items.push({ uid: `i${state.nextUid++}`, defId, x, y });
-  sweepUnder(state, x, y);
+  const item: PlacedItem = { uid: `i${state.nextUid++}`, defId, x, y };
+  if (rotation !== 0) item.rotation = rotation;
+  state.items.push(item);
+  sweepUnder(state, item);
   const stationProblem = layoutError(state);
   if (stationProblem) return fail(stationProblem);
   return succeed(state);
 }
 
 /**
- * Dời đồ vật sang ô (x, y). Ô trống thì chuyển tới; ô có đồ khác thì hai món đổi chỗ.
+ * Dời đồ vật sang ô (x, y). Ô trống thì chuyển tới; ô có đồ 1 ô khác thì hai món đổi chỗ
+ * (đồ 2 ô không đổi chỗ, cần đủ ô trống; tự xoay nếu hướng cũ không vừa).
  * Khách đang ngồi đi theo bàn, khách đang đi vào bàn đó thì tìm đường mới.
  */
 export function relocateItem(prev: GameState, uid: string, x: number, y: number): ActionResult {
   const source = findItem(prev, uid);
   if (!source) return fail('Không tìm thấy đồ vật.');
-  if (!isInside(prev.size, x, y)) return fail('Vị trí không hợp lệ.');
-  if (isDoorTile(prev.size, x, y)) return fail('Không đặt đồ chắn cửa ra vào.');
   if (source.x === x && source.y === y) return fail('Đồ vật đang ở đúng chỗ này rồi.');
 
   const state = structuredClone(prev);
   const item = findItem(state, uid);
   if (!item) return fail('Không tìm thấy đồ vật.');
   const other = itemAt(state, x, y);
-  if (other) {
-    other.x = item.x;
-    other.y = item.y;
+  const wide = (it: PlacedItem) => cellsOf(getItemDef(it.defId)) > 1;
+  const swap = other && other.uid !== uid && !wide(item) && !wide(other) ? other : undefined;
+  // Đổi chỗ: món kia sang ô cũ, hai món bỏ qua nhau khi kiểm tra chỗ trống.
+  const ignore = new Set([uid, ...(swap ? [swap.uid] : [])]);
+  const probe = { defId: item.defId, x, y, rotation: item.rotation };
+  const rotation = fitRotation(state.size, state.items, probe, ignore);
+  if (rotation === null) return fail(footprintError(state.size, state.items, probe, ignore) ?? 'Vị trí không hợp lệ.');
+  if (swap) {
+    swap.x = item.x;
+    swap.y = item.y;
   }
   item.x = x;
   item.y = y;
-  sweepUnder(state, x, y);
+  if (rotation === 0) delete item.rotation;
+  else item.rotation = rotation;
+  sweepUnder(state, item);
   const stationProblem = layoutError(state);
   if (stationProblem) return fail(stationProblem);
 
-  const movedItems = other ? [item, other] : [item];
+  const movedItems = swap ? [item, swap] : [item];
   for (const moved of movedItems) {
     if (getItemDef(moved.defId).kind === 'table') followTable(state, moved);
   }
   rerouteStaff(state, new Set(movedItems.map((m) => m.uid)));
+  return succeed(state);
+}
+
+/** Đồ vật xoay được: bàn (đổi phía đặt ghế) và đồ trang trí. Bếp cố định mặt trước để phục vụ lấy món. */
+export function canRotate(item: Pick<PlacedItem, 'defId'>): boolean {
+  return getItemDef(item.defId).kind !== 'stove';
+}
+
+/**
+ * Xoay đồ vật 90° theo chiều kim đồng hồ. Đồ 1 ô không đổi chỗ chiếm nên không ảnh hưởng
+ * đường đi; đồ 2 ô quay quanh ô gốc nên cần ô mới còn trống (bỏ qua hướng bị chặn).
+ */
+export function rotateItem(prev: GameState, uid: string): ActionResult {
+  const source = findItem(prev, uid);
+  if (!source) return fail('Không tìm thấy đồ vật.');
+  if (!canRotate(source)) return fail('Bếp luôn quay mặt ra phía trước để phục vụ lấy món, không xoay được.');
+  const state = structuredClone(prev);
+  const item = findItem(state, uid);
+  if (!item) return fail('Không tìm thấy đồ vật.');
+  const wide = cellsOf(getItemDef(item.defId)) > 1;
+  const next = (((item.rotation ?? 0) + 1) % 4) as Rotation;
+  const rotation = wide ? fitRotation(state.size, state.items, { ...item, rotation: next }, new Set([uid])) : next;
+  if (rotation === null || (wide && rotation === (item.rotation ?? 0))) return fail('Không đủ chỗ trống để xoay món này.');
+  if (rotation === 0) delete item.rotation;
+  else item.rotation = rotation;
+  if (wide) {
+    sweepUnder(state, item);
+    const stationProblem = layoutError(state);
+    if (stationProblem) return fail(stationProblem);
+    if (getItemDef(item.defId).kind === 'table') followTable(state, item);
+    rerouteStaff(state, new Set([uid]));
+  }
   return succeed(state);
 }
 
@@ -135,13 +177,14 @@ function followTable(state: GameState, table: PlacedItem): void {
   const blocked = blockedTiles(state);
   for (const customer of state.customers) {
     if (customer.tableUid !== table.uid) continue;
+    const seat = seatTile(table, customer.seat);
     if (customer.phase.kind === 'waiting' || customer.phase.kind === 'eating') {
-      customer.pos = { x: table.x, y: table.y };
+      customer.pos = { ...seat };
       customer.path = [];
     } else if (customer.phase.kind === 'arriving') {
-      customer.path = findPath(blocked, customer.pos, table, 'enter') ?? [];
+      customer.path = findPath(blocked, customer.pos, seat, 'enter') ?? [];
       // Không có đường tới bàn mới: cho khách ngồi luôn để không kẹt giữa sàn.
-      if (customer.path.length === 0) customer.pos = { x: table.x, y: table.y };
+      if (customer.path.length === 0) customer.pos = { ...seat };
     }
   }
 }
@@ -171,7 +214,7 @@ export function sellItem(prev: GameState, uid: string): ActionResult {
 
 export function hireStaff(prev: GameState, role: StaffRole): ActionResult {
   const limit = maxStaff(prev);
-  if (prev.staff.length >= limit) return fail(`Cấp hiện tại chỉ thuê tối đa ${limit} nhân viên.`);
+  if (staffCount(prev) >= limit) return fail(`Cấp hiện tại chỉ thuê tối đa ${limit} nhân viên.`);
   const price = staffPrice(prev, role);
   if (prev.coins < price) return fail(`Không đủ xu để thuê ${STAFF_DEFS[role].title.toLowerCase()}.`);
 
@@ -201,6 +244,7 @@ export function fireStaff(prev: GameState, staffId: string): ActionResult {
 /** Người chơi tự tay dọn bàn và nhận tiền. */
 export function collectTable(prev: GameState, tableUid: string): ActionResult {
   if (prev.bills[tableUid] === undefined) return fail('Bàn này không cần dọn.');
+  if (seatedCustomer(prev, tableUid)) return fail('Khách vẫn đang ngồi, đợi ăn xong rồi dọn.');
   const state = structuredClone(prev);
   collectBill(state, tableUid);
   return succeed(state);
@@ -232,10 +276,12 @@ export function updateSign(prev: GameState, changes: Partial<Record<keyof Sign, 
   return succeed(state);
 }
 
-/** Đặt đồ lên ô có rác thì rác được dọn luôn. */
-function sweepUnder(state: GameState, x: number, y: number): void {
-  const trash = state.trash.find((t) => t.x === x && t.y === y);
-  if (trash) removeTrash(state, trash.id);
+/** Đặt đồ lên ô có rác thì rác được dọn luôn (mọi ô của đồ). */
+function sweepUnder(state: GameState, item: PlacedItem): void {
+  for (const p of itemTiles(item)) {
+    const trash = state.trash.find((t) => t.x === p.x && t.y === p.y);
+    if (trash) removeTrash(state, trash.id);
+  }
 }
 
 /** Người chơi tự tay nhặt rác. */
@@ -280,6 +326,9 @@ export function expandRestaurant(prev: GameState, axis: ExpandAxis): ActionResul
       if (customer.phase.kind === 'leaving') customer.path = findPath(grid, customer.pos, door, 'enter') ?? [];
     }
   }
+  // Tầng 2 rộng theo tầng 1: bố cục phòng đổi, sắp lại khách và nhân viên khách sạn.
+  relayoutHotel(state);
+  relayoutSpa(state);
   return succeed(state);
 }
 
@@ -352,7 +401,8 @@ export function upgradeItem(prev: GameState, uid: string, toId: ItemId): ActionR
   if (prev.coins < cost) return fail(`Cần ${cost} xu để nâng cấp lên ${to.name}.`);
 
   const state = structuredClone(prev);
-  state.items = state.items.map((it) => (it.uid === uid ? { uid, defId: toId, x: it.x, y: it.y } : it));
+  // Giữ nguyên vị trí và hướng xoay, chỉ đổi loại đồ.
+  state.items = state.items.map((it) => (it.uid === uid ? { ...it, defId: toId } : it));
   state.coins -= cost;
   return succeed(state);
 }

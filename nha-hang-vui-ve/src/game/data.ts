@@ -65,6 +65,7 @@ export type ItemId =
   | 'table-marble'
   | 'table-royal'
   | 'table-gold'
+  | 'table-couple'
   | 'stove-gas'
   | 'stove-pro'
   | 'stove-induction'
@@ -89,6 +90,11 @@ interface ItemBase {
    * Đồ trang trí không nâng cấp nên luôn là 0.
    */
   readonly tier: number;
+  /**
+   * Số ô chiếm theo hàng ngang khi chưa xoay (mặc định 1). Ô thứ hai nằm bên phải ô gốc,
+   * xoay 90° thì quay theo (xem `itemTiles`). Bàn nhiều ô có mỗi ô một chỗ ngồi.
+   */
+  readonly cells?: 1 | 2;
 }
 
 export type ItemDef =
@@ -103,6 +109,8 @@ export const ITEMS: readonly ItemDef[] = [
   { id: 'table-marble', kind: 'table', name: 'Bàn đá cẩm thạch', emoji: '🛋️', price: 300, unlockLevel: 3, beauty: 3, tier: 3, payBonus: 0.1 },
   { id: 'table-royal', kind: 'table', name: 'Bàn gỗ lim chạm khắc', emoji: '🏮', price: 800, unlockLevel: 5, beauty: 6, tier: 4, payBonus: 0.2 },
   { id: 'table-gold', kind: 'table', name: 'Bàn dát vàng hoàng gia', emoji: '👑', price: 2000, unlockLevel: 7, beauty: 12, tier: 5, payBonus: 0.35 },
+  // Bàn đôi: 2 ô, sofa đôi liền khối cùng một phía, chỉ đón cặp đôi (2 khách vào cùng lúc).
+  { id: 'table-couple', kind: 'table', name: 'Bàn đôi tình nhân', emoji: '💑', price: 260, unlockLevel: 2, beauty: 4, tier: 1, payBonus: 0.1, cells: 2 },
   { id: 'stove-gas', kind: 'stove', name: 'Bếp ga', emoji: '🔥', price: 120, unlockLevel: 1, beauty: 0, tier: 1, cookSpeed: 1 },
   { id: 'stove-pro', kind: 'stove', name: 'Bếp công nghiệp', emoji: '♨️', price: 600, unlockLevel: 4, beauty: 0, tier: 2, cookSpeed: 1.5 },
   { id: 'stove-induction', kind: 'stove', name: 'Bếp từ cao cấp', emoji: '⚡', price: 1500, unlockLevel: 6, beauty: 2, tier: 3, cookSpeed: 2 },
@@ -134,6 +142,10 @@ export const STAFF_DEFS: Readonly<Record<StaffRole, StaffDef>> = {
 export const STAFF_ROLES: readonly StaffRole[] = ['chef', 'waiter', 'janitor'];
 
 export const STAFF_NAMES: readonly string[] = ['Lan', 'Minh', 'Hoa', 'Tuấn', 'Mai', 'Hùng', 'Thảo', 'Nam', 'Linh', 'Phúc', 'Vy', 'Khoa'];
+/** Tên cho vị trí chỉ tuyển nữ (lễ tân khách sạn). */
+export const FEMALE_STAFF_NAMES: readonly string[] = ['Lan', 'Hoa', 'Mai', 'Thảo', 'Linh', 'Vy', 'Ngọc', 'Trang', 'Quỳnh', 'Hương'];
+/** Tên cho vị trí chỉ tuyển nam (kỹ thuật viên spa nam). */
+export const MALE_STAFF_NAMES: readonly string[] = ['Minh', 'Tuấn', 'Hùng', 'Nam', 'Phúc', 'Khoa', 'Dũng', 'Long', 'Bảo', 'Huy'];
 
 export const CUSTOMER_AVATARS: readonly string[] = ['🧑', '👩', '👨', '👧', '👦', '👵', '👴', '🧕', '👱', '🧔'];
 
@@ -168,5 +180,9 @@ export function getItemDef(id: ItemId): ItemDef {
 export function upgradesFor(defId: ItemId): ItemDef[] {
   const current = getItemDef(defId);
   if (current.kind === 'decor') return [];
-  return ITEMS.filter((item) => item.kind === current.kind && item.tier > current.tier);
+  // Chỉ thay bằng đồ cùng kích thước (bàn đơn không biến thành bàn đôi và ngược lại).
+  return ITEMS.filter((item) => item.kind === current.kind && item.tier > current.tier && cellsOf(item) === cellsOf(current));
 }
+
+/** Số ô đồ vật chiếm (cũng là số chỗ ngồi của bàn). */
+export const cellsOf = (def: ItemDef): 1 | 2 => def.cells ?? 1;

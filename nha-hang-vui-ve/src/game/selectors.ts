@@ -1,7 +1,8 @@
 import { MIN_EFFECTIVE_BEAUTY, STAFF_PRICE_GROWTH, TRASH_BEAUTY_PENALTY } from './config';
 import { getExteriorDef, zoneOf, type ExteriorZone, type PlacedExterior } from './exterior';
 import { getItemDef, STAFF_DEFS, type ItemDef, type ItemKind, type StaffRole } from './data';
-import { findPath, neighbors, reachableFrom, tileKey, type PathGoal, type Point, type WalkGrid } from './grid';
+import { coversTile, itemNeighbors, itemTiles, occupiedTiles } from './footprint';
+import { findPath, reachableFrom, tileKey, type PathGoal, type Point, type WalkGrid } from './grid';
 import { levelFromXp } from './levels';
 import { pickupSpot } from './stations';
 import { doorPoint, type Janitor, type Trash, type Chef, type Customer, type GameState, type PlacedItem, type Waiter } from './state';
@@ -10,8 +11,9 @@ export function findItem(state: GameState, uid: string): PlacedItem | undefined 
   return state.items.find((item) => item.uid === uid);
 }
 
+/** Đồ vật chiếm ô (x, y), kể cả ô thứ hai của đồ 2 ô. */
 export function itemAt(state: GameState, x: number, y: number): PlacedItem | undefined {
-  return state.items.find((item) => item.x === x && item.y === y);
+  return state.items.find((item) => coversTile(item, x, y));
 }
 
 export function itemsOfKind(state: GameState, kind: ItemKind): PlacedItem[] {
@@ -57,7 +59,7 @@ export function janitorFor(state: GameState, trashId: string): Janitor | undefin
 
 /** Sàn để tìm đường: kích thước hiện tại + các ô bị đồ vật chắn. */
 export function blockedTiles(state: GameState): WalkGrid {
-  return { width: state.size.width, height: state.size.height, blocked: new Set(state.items.map(tileKey)) };
+  return { width: state.size.width, height: state.size.height, blocked: occupiedTiles(state.items) };
 }
 
 export interface Route {
@@ -76,13 +78,16 @@ export function unreachableItems(state: GameState): Set<string> {
   for (const item of state.items) {
     const { kind } = getItemDef(item.defId);
     if (kind === 'decor') continue;
-    const ok = kind === 'stove' ? reachable.has(tileKey(pickupSpot(item))) : neighbors(item).some((p) => reachable.has(tileKey(p)));
+    const ok = kind === 'stove' ? reachable.has(tileKey(pickupSpot(item))) : itemNeighbors(item).some((p) => reachable.has(tileKey(p)));
     if (!ok) result.add(item.uid);
   }
   return result;
 }
 
-/** Đường ngắn nhất từ `from` tới một trong các đồ vật `targets`. */
+/**
+ * Đường ngắn nhất từ `from` tới một trong các đồ vật `targets`. Kiểu "đứng cạnh" xét mọi ô
+ * của đồ nhiều ô; kiểu "vào ô" đi vào ô gốc.
+ */
 export function nearestRoute(
   state: GameState,
   from: Point,
@@ -92,8 +97,11 @@ export function nearestRoute(
   const blocked = blockedTiles(state);
   let best: Route | null = null;
   for (const target of targets) {
-    const path = findPath(blocked, from, target, goal);
-    if (path && (!best || path.length < best.path.length)) best = { target, path };
+    const tiles = goal === 'adjacent' ? itemTiles(target) : [{ x: target.x, y: target.y }];
+    for (const tile of tiles) {
+      const path = findPath(blocked, from, tile, goal);
+      if (path && (!best || path.length < best.path.length)) best = { target, path };
+    }
   }
   return best;
 }
@@ -101,9 +109,20 @@ export function nearestRoute(
 export const chefs = (state: GameState): Chef[] => state.staff.filter((s): s is Chef => s.role === 'chef');
 const waiters = (state: GameState): Waiter[] => state.staff.filter((s): s is Waiter => s.role === 'waiter');
 
-/** Khách đang giữ bàn (chưa rời đi). */
+/** Khách đang giữ bàn (chưa rời đi). Bàn đôi có thể có 2 khách. */
 export function seatedCustomer(state: GameState, tableUid: string): Customer | undefined {
   return state.customers.find((c) => c.tableUid === tableUid && c.phase.kind !== 'leaving');
+}
+
+/** Ô khách ngồi: ô của bàn ứng với chỗ ngồi của khách (bàn đơn chỉ có ô gốc). */
+export function seatTile(table: PlacedItem, seat: number | undefined): Point {
+  const tiles = itemTiles(table);
+  return tiles[seat ?? 0] ?? tiles[0]!;
+}
+
+/** Bàn bẩn dọn được khi không còn khách nào ngồi (bàn đôi: đợi cả hai ăn xong). */
+export function canCollectTable(state: GameState, tableUid: string): boolean {
+  return state.bills[tableUid] !== undefined && !seatedCustomer(state, tableUid);
 }
 
 export function isTableFree(state: GameState, tableUid: string): boolean {
@@ -164,6 +183,11 @@ export function readyDishesAt(state: GameState, stoveUid: string): Customer[] {
       c.phase.readyAt === stoveUid &&
       waiterServing(state, c.id)?.task?.kind !== 'deliver',
   );
+}
+
+/** Tổng số nhân viên, gồm cả nhân viên khách sạn (chung giới hạn theo cấp). */
+export function staffCount(state: GameState): number {
+  return state.staff.length + (state.hotel?.staff.length ?? 0) + (state.spa?.staff.length ?? 0);
 }
 
 export function maxStaff(state: GameState): number {

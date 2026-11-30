@@ -2,6 +2,7 @@
 
 Game quản lý nhà hàng chạy trên trình duyệt, lấy cảm hứng từ các game nhà hàng trên Zing Me ngày xưa.
 Toàn bộ code và hình ảnh (emoji) là bản tự viết mới, không dùng tài nguyên của game gốc.
+Nhân vật 3D: [Mini Characters](https://kenney.nl/assets/mini-characters-1) của Kenney (CC0), đặt trong `public/models/kenney-mini/`.
 
 ## Chạy bằng Docker (khuyên dùng)
 
@@ -45,7 +46,8 @@ src/
     engine.ts      vòng mô phỏng bước cố định 100ms, bù tiến trình tối đa 30 phút
     sim/           khách (đến, gọi món, ăn, bỏ về), đầu bếp, phục vụ
     save.ts        lưu/đọc localStorage, kiểm tra dữ liệu
-  ui/            # Render DOM: sàn, nhân vật di chuyển, bảng điều khiển
+  ui/            # Giao diện HTML: thanh trên, bảng điều khiển, hộp thoại
+    three/         cảnh 3D (Three.js): nội thất, mặt tiền, đường phố; bấm để thao tác, kéo để xoay
   net/           # Gọi API, đồng bộ tiến trình lên server
   shared/        # Kiểu dữ liệu API dùng chung cho trình duyệt và server
   game-app.ts    # Vòng chơi: tick, xử lý click, lưu

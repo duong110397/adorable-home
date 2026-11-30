@@ -4,6 +4,8 @@ import type { GameEvent, Rng } from './sim/common';
 import { spawnCustomers, updateCustomers } from './sim/customers';
 import { updateStaff } from './sim/staff';
 import { updateStoves } from './sim/stoves';
+import { stepHotel } from './hotel/sim';
+import { stepSpa } from './spa/sim';
 
 export type { GameEvent, Rng } from './sim/common';
 
@@ -18,6 +20,8 @@ export function step(state: GameState, dtMs: number, rng: Rng, events: GameEvent
   updateCustomers(state, dtMs, rng, events);
   updateStaff(state, dtMs, events);
   updateStoves(state, dtMs);
+  stepHotel(state, dtMs, events);
+  stepSpa(state, dtMs, events);
 }
 
 /**

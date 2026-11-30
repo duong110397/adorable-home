@@ -2,7 +2,7 @@ import type { ItemId } from '../game/data';
 import type { ExteriorId } from '../game/exterior';
 
 /**
- * Hình vẽ SVG inline cho đồ vật và nhân vật. Không dùng id/gradient trong SVG để
+ * Biểu tượng SVG inline cho thẻ trong bảng điều khiển (cửa hàng, nhân viên, nâng cấp). Không dùng id/gradient trong SVG để
  * nhiều bản sao trên cùng trang không đụng nhau.
  */
 
@@ -13,6 +13,23 @@ const SHADOW = (cx: number, cy: number, rx: number, ry: number) =>
   `<ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" fill="#000" opacity=".16"/>`;
 
 // ------------------------------------------------------------------ Đồ vật
+
+/** Bàn đôi chữ nhật, sofa đôi phía sau, nến + bông hồng giữa bàn. */
+function tableCouple(): string {
+  return svg(
+    '0 0 64 64',
+    `${SHADOW(32, 52, 28, 6)}
+    <rect x="6" y="12" width="52" height="22" rx="6" fill="#c2185b"/>
+    <rect x="3" y="18" width="8" height="16" rx="4" fill="#ad1457"/><rect x="53" y="18" width="8" height="16" rx="4" fill="#ad1457"/>
+    <rect x="12" y="22" width="19" height="8" rx="3" fill="#e84393"/><rect x="33" y="22" width="19" height="8" rx="3" fill="#e84393"/>
+    <rect x="9" y="38" width="4" height="12" fill="#6e3d1b"/><rect x="51" y="38" width="4" height="12" fill="#6e3d1b"/>
+    <rect x="4" y="31" width="56" height="10" rx="4" fill="#a8672f"/>
+    <rect x="4" y="28" width="56" height="10" rx="4" fill="#fff0f5"/>
+    <rect x="28" y="22" width="3" height="8" rx="1" fill="#fdf6e3"/><ellipse cx="29.5" cy="20.5" rx="1.6" ry="2.6" fill="#ffb142"/>
+    <circle cx="36" cy="30" r="3" fill="#e53935"/>
+    <path d="M32 9 c-2 -3 -6 -1 -4 2 l4 4 l4 -4 c2 -3 -2 -5 -4 -2 z" fill="#ff4d88"/>`,
+  );
+}
 
 function tableWood(): string {
   return svg(
@@ -244,6 +261,8 @@ export function itemArt(defId: ItemId, options: { cooking?: boolean } = {}): str
       return tableRoyal();
     case 'table-gold':
       return tableGold();
+    case 'table-couple':
+      return tableCouple();
     case 'stove-gas':
       return stoveGas(cooking);
     case 'stove-pro':
@@ -261,30 +280,6 @@ export function itemArt(defId: ItemId, options: { cooking?: boolean } = {}): str
     case 'decor-lucky-cat':
       return decorLuckyCat();
   }
-}
-
-/** Bát đĩa bẩn và tiền khách để lại trên bàn. */
-export function dirtyDishesArt(): string {
-  return svg(
-    '0 0 64 64',
-    `<ellipse cx="26" cy="30" rx="8" ry="3.5" fill="#fff" stroke="#ccc"/>
-    <path d="M21 29 q3 2 6 0 q2 -1 4 1" stroke="#b7791f" stroke-width="1.5" fill="none"/>
-    <ellipse cx="38" cy="33" rx="6" ry="3" fill="#fff" stroke="#ccc"/>
-    <path d="M44 24 l-6 8" stroke="#8d6e63" stroke-width="1.5"/><path d="M46 25 l-6 8" stroke="#8d6e63" stroke-width="1.5"/>
-    <g class="art-coin"><circle cx="40" cy="22" r="4" fill="#fdd835" stroke="#f9a825"/><circle cx="35" cy="20" r="3.5" fill="#fdd835" stroke="#f9a825"/></g>`,
-    'art art--overlay',
-  );
-}
-
-export function doorArt(): string {
-  return svg(
-    '0 0 64 64',
-    `<rect x="4" y="20" width="56" height="40" rx="4" fill="#c0392b"/>
-    <rect x="8" y="24" width="48" height="32" rx="3" fill="#e74c3c"/>
-    <text x="32" y="44" text-anchor="middle" font-size="9" font-weight="800" fill="#ffe8d6" font-family="system-ui">MỜI VÀO</text>
-    <path d="M2 6 h60" stroke="#6d4c41" stroke-width="5" stroke-linecap="round"/>
-    <path d="M6 6 v12 M58 6 v12" stroke="#6d4c41" stroke-width="3"/>`,
-  );
 }
 
 // ------------------------------------------------------------------ Nhân vật
@@ -377,7 +372,7 @@ function character(id: string, p: Palette, outfit: Outfit): string {
   );
 }
 
-export function chefArt(id: string): string {
+function chefArt(id: string): string {
   return character(id, paletteFor(id), {
     top: '#ffffff',
     legs: '#3d3d3d',
@@ -400,43 +395,6 @@ function waiterArt(id: string): string {
   return character(id, paletteFor(id), { top: '#ffffff', legs: '#1f1f1f', torsoDetail: WAITER_TORSO });
 }
 
-/**
- * Phục vụ bưng món: hai tay gập khuỷu, hai bàn tay đỡ hai mép khay bạc ngay trước ngực,
- * trên khay là đĩa sứ có món khách gọi (và hơi nóng). Chân vẫn bước khi đi.
- */
-export function waiterCarryArt(id: string, dishEmoji: string): string {
-  const p = paletteFor(id);
-  return svg(
-    '0 0 40 58',
-    `${SHADOW(20, 54, 10, 2.5)}
-    ${legsSvg('#1f1f1f')}
-    <g class="c-body">
-      <rect x="10" y="24" width="20" height="20" rx="6" fill="#ffffff"/>
-      ${WAITER_TORSO}
-      <g class="c-head" style="--blink-delay:${blinkDelay(id)}">${face(p)}${hair(p)}</g>
-      <!-- Cánh tay: vai → khuỷu (sát hông) → cẳng tay đưa ra trước đỡ khay -->
-      <path d="M10 27 q-3 4 -2.5 8.5 q0.5 2.5 4 2.5" stroke="#ffffff" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M30 27 q3 4 2.5 8.5 q-0.5 2.5 -4 2.5" stroke="#ffffff" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M8.2 33.5 h3 M31.8 33.5 h-3" stroke="#e8e8e8" stroke-width="1"/>
-      <g class="c-tray">
-        <ellipse cx="20" cy="37.6" rx="13" ry="3.6" fill="#9aa5ad"/>
-        <ellipse cx="20" cy="36.8" rx="13" ry="3.4" fill="#e6ebef"/>
-        <ellipse cx="20" cy="36.6" rx="10.5" ry="2.4" fill="#f7f9fa"/>
-        <path d="M11 36 q3 -1.6 7 -1.8" stroke="#ffffff" stroke-width="1" fill="none" opacity=".9"/>
-        <ellipse cx="20" cy="35.6" rx="6.5" ry="2" fill="#ffffff" stroke="#d8dee3" stroke-width=".6"/>
-        <text x="20" y="35.4" font-size="8.5" text-anchor="middle">${dishEmoji}</text>
-        <g class="c-steam" stroke="#ffffff" stroke-width="1" fill="none" stroke-linecap="round" opacity=".85">
-          <path d="M17.5 32.5 q-1 -1.2 0 -2.4"/><path d="M20.5 32 q1 -1.2 0 -2.4"/><path d="M23.3 32.6 q-0.9 -1.1 0 -2.2"/>
-        </g>
-      </g>
-      <!-- Hai bàn tay ôm hai mép khay -->
-      <ellipse cx="9.2" cy="37.4" rx="2.4" ry="2.1" fill="${p.skin}"/>
-      <ellipse cx="30.8" cy="37.4" rx="2.4" ry="2.1" fill="${p.skin}"/>
-    </g>`,
-    'art art--character',
-  );
-}
-
 /** Nhân viên vệ sinh: đồng phục xanh, mũ lưỡi trai, tay phải cầm chổi. */
 function janitorArt(id: string): string {
   const p = paletteFor(id);
@@ -451,167 +409,7 @@ function janitorArt(id: string): string {
   });
 }
 
-export function customerArt(id: string): string {
-  const p = paletteFor(id);
-  return character(id, p, { top: p.shirt, legs: p.pants });
-}
-
-/** Khách ngồi trên ghế sau bàn: chỉ thân trên, cùng màu áo/tóc như lúc đi bộ. */
-export function customerSeatedArt(id: string): string {
-  const p = paletteFor(id);
-  return character(id, p, { top: p.shirt, legs: p.pants, seated: true });
-}
-
-const CHAIR_STYLES: Readonly<Record<string, { back: string; seat: string; trim: string }>> = {
-  'table-wood': { back: '#a0612f', seat: '#8a5228', trim: '#6e3d1b' },
-  'table-bamboo': { back: '#d1b65c', seat: '#b89d45', trim: '#8c7a2f' },
-  'table-marble': { back: '#c7354d', seat: '#9b1d32', trim: '#d4af37' },
-  'table-royal': { back: '#8b1e2b', seat: '#5c1a1b', trim: '#d4af37' },
-  'table-gold': { back: '#7b2cbf', seat: '#4a1d6b', trim: '#f4c430' },
-};
-
-/** Ghế tựa phía sau bàn (nhìn từ trước), màu theo loại bàn. */
-export function chairArt(tableId: ItemId): string {
-  const style = CHAIR_STYLES[tableId] ?? { back: '#a0612f', seat: '#8a5228', trim: '#6e3d1b' };
-  return svg(
-    '0 0 40 40',
-    `<rect x="7" y="2" width="26" height="24" rx="6" fill="${style.back}" stroke="${style.trim}" stroke-width="1.5"/>
-    <rect x="11" y="6" width="18" height="15" rx="4" fill="#fff" opacity=".12"/>
-    <path d="M12 8 v12 M20 7 v14 M28 8 v12" stroke="${style.trim}" stroke-width="1" opacity=".5"/>
-    <rect x="5" y="24" width="30" height="7" rx="3" fill="${style.seat}" stroke="${style.trim}" stroke-width="1"/>
-    <rect x="8" y="30" width="3" height="9" rx="1" fill="${style.trim}"/><rect x="29" y="30" width="3" height="9" rx="1" fill="${style.trim}"/>`,
-    'art art--chair',
-  );
-}
-
-// ------------------------------------------------------------------ Đường phố
-
-export function treeArt(): string {
-  return svg(
-    '0 0 60 80',
-    `${SHADOW(30, 76, 18, 4)}
-    <rect x="26" y="46" width="8" height="30" rx="3" fill="#7b4a24"/>
-    <g class="art-sway">
-      <circle cx="30" cy="30" r="22" fill="#2e7d32"/>
-      <circle cx="18" cy="38" r="13" fill="#388e3c"/>
-      <circle cx="42" cy="38" r="13" fill="#43a047"/>
-      <circle cx="30" cy="20" r="14" fill="#4caf50"/>
-      <circle cx="24" cy="16" r="4" fill="#81c784" opacity=".7"/>
-    </g>
-    <rect x="18" y="70" width="24" height="6" rx="2" fill="#9e9e9e"/>`,
-    'art art--tree',
-  );
-}
-
-export function lampPostArt(): string {
-  return svg(
-    '0 0 30 90',
-    `${SHADOW(15, 87, 8, 2)}
-    <rect x="13" y="20" width="4" height="66" fill="#37474f"/>
-    <rect x="9" y="82" width="12" height="5" rx="2" fill="#263238"/>
-    <path d="M15 22 q0 -10 10 -10" stroke="#37474f" stroke-width="3" fill="none"/>
-    <path d="M20 12 h12 l-3 6 h-6 z" fill="#263238"/>
-    <ellipse class="lamp-bulb" cx="26" cy="19" rx="4" ry="2.5" fill="#fff3b0"/>`,
-    'art art--lamp-post',
-  );
-}
-
-export function benchArt(): string {
-  return svg(
-    '0 0 70 40',
-    `${SHADOW(35, 37, 30, 3)}
-    <rect x="8" y="24" width="4" height="12" fill="#455a64"/><rect x="58" y="24" width="4" height="12" fill="#455a64"/>
-    <rect x="4" y="18" width="62" height="7" rx="2" fill="#a1622f"/>
-    <rect x="4" y="6" width="62" height="6" rx="2" fill="#b8733a"/>
-    <rect x="10" y="10" width="3" height="10" fill="#455a64"/><rect x="57" y="10" width="3" height="10" fill="#455a64"/>`,
-    'art art--bench',
-  );
-}
-
-/** Ô tô nhìn ngang, đầu xe quay sang phải. */
-export function carArt(color: string): string {
-  return svg(
-    '0 0 120 54',
-    `${SHADOW(60, 50, 52, 4)}
-    <path d="M8 34 q0 -10 12 -12 l18 -2 l14 -12 q4 -3 10 -3 h22 q8 0 13 6 l10 11 q12 2 13 12 v6 h-112 z" fill="${color}"/>
-    <path d="M44 20 l11 -10 h12 v10 z" fill="#cfe9f7"/><path d="M71 10 h12 q4 0 7 4 l6 6 h-25 z" fill="#cfe9f7"/>
-    <rect x="8" y="36" width="104" height="5" fill="#000" opacity=".12"/>
-    <circle cx="30" cy="42" r="9" fill="#212121"/><circle cx="30" cy="42" r="4" fill="#9e9e9e"/>
-    <circle cx="92" cy="42" r="9" fill="#212121"/><circle cx="92" cy="42" r="4" fill="#9e9e9e"/>
-    <rect x="111" y="28" width="5" height="4" rx="1" fill="#fff59d"/>
-    <path class="vehicle__beam" d="M116 28 l30 -6 v18 z" fill="#fff59d"/>
-    <rect x="4" y="28" width="4" height="4" rx="1" fill="#e53935"/>`,
-    'art art--vehicle',
-  );
-}
-
-/** Xe máy có người lái (đội mũ bảo hiểm), đầu xe quay sang phải. */
-export function scooterArt(color: string, shirt: string): string {
-  return svg(
-    '0 0 70 60',
-    `${SHADOW(35, 56, 28, 3)}
-    <circle cx="14" cy="47" r="8" fill="#212121"/><circle cx="14" cy="47" r="3" fill="#9e9e9e"/>
-    <circle cx="56" cy="47" r="8" fill="#212121"/><circle cx="56" cy="47" r="3" fill="#9e9e9e"/>
-    <path d="M10 40 q4 -10 18 -10 h12 l8 -14 h6 l-6 16 q8 2 10 10 h-46 z" fill="${color}"/>
-    <rect x="22" y="26" width="16" height="5" rx="2" fill="#333"/>
-    <path d="M28 26 l2 -12 h8 l4 10 z" fill="${shirt}"/>
-    <circle cx="34" cy="9" r="6" fill="#f1c27d"/>
-    <path d="M27 9 a7 7 0 0 1 14 0 z" fill="#e53935"/>
-    <path d="M38 18 l12 0" stroke="#f1c27d" stroke-width="3" stroke-linecap="round"/>
-    <circle cx="62" cy="34" r="2.5" fill="#fff59d"/>
-    <path class="vehicle__beam" d="M64 33 l22 -5 v12 z" fill="#fff59d"/>`,
-    'art art--vehicle',
-  );
-}
-
-// ------------------------------------------------------------------ Bầu trời
-
-/** Dãy nhà phố phía xa; cửa sổ (class skyline__lit) sáng dần khi trời tối. */
-export function skylineArt(): string {
-  const buildings: Array<[x: number, w: number, h: number, color: string]> = [
-    [0, 70, 70, '#8fa3b8'], [62, 50, 95, '#7d93aa'], [108, 80, 60, '#9db0c3'], [180, 46, 110, '#7489a1'],
-    [222, 90, 78, '#8ea2b7'], [306, 60, 120, '#6f859d'], [360, 84, 66, '#9aadc1'], [440, 52, 100, '#7c92a9'],
-    [488, 96, 82, '#8a9fb5'], [580, 58, 116, '#7287a0'], [634, 80, 72, '#97abbf'], [710, 64, 104, '#7b90a7'],
-    [770, 90, 64, '#8ea2b7'], [856, 54, 92, '#768ca3'], [906, 94, 76, '#93a7bb'],
-  ];
-  const HEIGHT = 130;
-  const shapes: string[] = [];
-  const windows: string[] = [];
-  for (const [x, w, h, color] of buildings) {
-    const top = HEIGHT - h;
-    shapes.push(`<rect x="${x}" y="${top}" width="${w}" height="${h}" fill="${color}"/>`);
-    for (let wy = top + 10; wy < HEIGHT - 12; wy += 16) {
-      for (let wx = x + 8; wx < x + w - 10; wx += 14) {
-        // Bật/tắt đèn theo vị trí cho trông tự nhiên, không ngẫu nhiên mỗi lần vẽ.
-        const lit = (wx * 7 + wy * 13) % 5 !== 0;
-        windows.push(`<rect x="${wx}" y="${wy}" width="6" height="8" rx="1" class="${lit ? 'skyline__lit' : 'skyline__dark'}"/>`);
-      }
-    }
-  }
-  // Hai lớp: nhà (tối dần về đêm) và cửa sổ (sáng dần về đêm, không bị làm tối theo).
-  const layer = (className: string, body: string) =>
-    `<svg class="skyline ${className}" viewBox="0 0 1000 ${HEIGHT}" preserveAspectRatio="none" aria-hidden="true" focusable="false">${body}</svg>`;
-  return layer('skyline--buildings', shapes.join('')) + layer('skyline--windows', windows.join(''));
-}
-
-
-// ------------------------------------------------------------------ Rác
-
-/** Rác trên sàn, vẽ nhỏ ở giữa ô. */
-export function trashArt(kind: 'paper' | 'peel' | 'spill' | 'can'): string {
-  const body = {
-    paper: `<path d="M22 40 l6 -10 l8 4 l7 -6 l5 9 l-4 9 l-9 1 l-6 -2 z" fill="#f1f1f1" stroke="#c9c9c9"/>
-      <path d="M28 34 l5 6 M37 33 l-2 9" stroke="#cfcfcf" stroke-width="1.2"/>`,
-    peel: `<path d="M32 30 q-12 4 -14 16 q8 -6 12 -8 z" fill="#f6d743"/><path d="M32 30 q12 4 14 16 q-8 -6 -12 -8 z" fill="#f1c40f"/>
-      <path d="M32 30 q-2 10 0 16 q2 -6 0 -16 z" fill="#e6b800"/><rect x="31" y="26" width="2.5" height="5" rx="1" fill="#6d4c41"/>`,
-    spill: `<path d="M14 40 q2 -10 14 -9 q7 -7 16 0 q10 1 6 10 q5 7 -7 9 q-8 5 -15 0 q-13 1 -14 -10 z" fill="#5d4037" opacity=".85"/>
-      <path d="M22 38 q3 -4 8 -3" stroke="#a1887f" stroke-width="1.5" fill="none"/>
-      <ellipse cx="30" cy="38" rx="3" ry="1.5" fill="#fff" opacity=".35"/>`,
-    can: `<g transform="rotate(-70 32 40)"><rect x="25" y="32" width="14" height="18" rx="3" fill="#e63946"/>
-      <rect x="25" y="32" width="14" height="3" fill="#bdbdbd"/><rect x="27" y="39" width="10" height="5" fill="#fff" opacity=".8"/></g>`,
-  }[kind];
-  return svg('0 0 64 64', `${SHADOW(32, 46, 14, 3)}${body}`, 'art art--trash');
-}
+// ------------------------------------------------------------------ Nhân viên (thẻ trong bảng điều khiển)
 
 export function staffArt(role: 'chef' | 'waiter' | 'janitor', id: string): string {
   if (role === 'chef') return chefArt(id);

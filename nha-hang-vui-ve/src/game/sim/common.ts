@@ -7,7 +7,15 @@ export type Rng = () => number;
 
 export type GameEvent =
   | { readonly kind: 'paid'; readonly tableUid: string; readonly amount: number }
-  | { readonly kind: 'angry'; readonly customerId: string };
+  | { readonly kind: 'angry'; readonly customerId: string }
+  /** Khách sạn: khách trả phòng và trả tiền. */
+  | { readonly kind: 'room-paid'; readonly roomId: string; readonly amount: number }
+  /** Khách sạn: khách chờ ở quầy quá lâu nên bỏ về. */
+  | { readonly kind: 'hotel-angry'; readonly guestId: string }
+  /** Spa: cặp đôi massage xong và trả tiền. */
+  | { readonly kind: 'spa-paid'; readonly cabinId: string; readonly amount: number }
+  /** Spa: nằm chờ kỹ thuật viên quá lâu nên bỏ về. */
+  | { readonly kind: 'spa-angry'; readonly guestId: string };
 
 export function pick<T>(items: readonly T[], rng: Rng): T {
   const value = items[Math.min(items.length - 1, Math.floor(rng() * items.length))];

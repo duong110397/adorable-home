@@ -1,59 +1,66 @@
-import { canExpand, expansionCost, relocateItem, sellPrice, type ExpandAxis } from '../game/actions';
+import { canExpand, canRotate, expansionCost, sellPrice, type ExpandAxis } from '../game/actions';
 import { IMPATIENT_MS, TRASH_BEAUTY_PENALTY } from '../game/config';
 import { orderChances } from '../game/orders';
 import {
   DISHES,
+  cellsOf,
   ITEMS,
   STAFF_DEFS,
   STAFF_ROLES,
   getDish,
   getItemDef,
   upgradesFor,
-  type ItemDef,
   type ItemId,
   type ItemKind,
 } from '../game/data';
-import { isDoorTile, MAX_GRID, tileKey, type GridSize } from '../game/grid';
-import { pickupSpots } from '../game/stations';
-import { UNSTAFFED_COOK_RATE } from '../game/sim/stoves';
+import { MAX_GRID, type GridSize } from '../game/grid';
 import { levelFromXp, levelProgress } from '../game/levels';
 import {
   chefAtStove,
   findItem,
-  itemAt,
   itemsOfKind,
   maxStaff,
+  staffCount,
   orderStatus,
-  readyDishesAt,
   staffPrice,
   type OrderStatus,
   chefPresentAt,
   effectiveBeauty,
-  trashAt,
-  unreachableItems,
 } from '../game/selectors';
 import { EXTERIOR_ITEMS, EXTERIOR_ZONES, getExteriorDef, isExteriorId, ZONE_LABELS, type ExteriorId } from '../game/exterior';
-import type { GameState, PlacedItem, Staff } from '../game/state';
+import type { GameState, Staff } from '../game/state';
 import type { SyncStatus } from '../net/cloud-sync';
-import type { DragState } from './drag';
-import { renderAgents } from './agents';
+import { renderHotelBar, renderHotelOverview, renderHotelShop, renderHotelStaff } from './hotel-panel';
+import { renderSpaBar, renderSpaOverview, renderSpaShop, renderSpaStaff } from './spa-panel';
 import { itemPerks } from './upgrade-dialog';
-import type { ExteriorView } from './exterior-view';
-import { chairArt, chefArt, customerSeatedArt, dirtyDishesArt, doorArt, exteriorArt, itemArt, skylineArt, staffArt, trashArt } from './art';
+import { exteriorArt, itemArt, staffArt } from './art';
 import { skyAt, type Sky } from './daynight';
 import { esc, formatDuration, formatNumber } from './format';
 
 export type Tab = 'orders' | 'staff' | 'shop' | 'menu';
 
-export type View = 'interior' | 'exterior';
+/** Nội thất (tầng 1), ngoại thất (mặt tiền + phố), tầng 2 khách sạn, tầng 3 spa. */
+export type View = 'interior' | 'exterior' | 'hotel' | 'spa';
+
+/** Tầng trên (khách sạn, spa): không đặt/dời đồ tự do, bấm vào phòng để quản lý. */
+export const isUpperFloor = (view: View): view is 'hotel' | 'spa' => view === 'hotel' || view === 'spa';
 
 export type Mode =
   | { readonly kind: 'play' }
-  | { readonly kind: 'place'; readonly defId: ItemId | ExteriorId }
+  /** `fromEdit`: mua trong lúc sắp xếp, đặt xong (hoặc hủy) thì quay lại chế độ sắp xếp. */
+  | { readonly kind: 'place'; readonly defId: ItemId | ExteriorId; readonly fromEdit?: boolean }
   | { readonly kind: 'edit'; readonly selectedUid: string | null };
 
 export interface Floater {
   readonly tableUid: string;
+  readonly amount: number;
+  readonly expiresAt: number;
+}
+
+export interface RoomFloater {
+  /** Tầng có phòng (mã phòng tầng 2 và tầng 3 trùng nhau). */
+  readonly floor: 'hotel' | 'spa';
+  readonly roomId: string;
   readonly amount: number;
   readonly expiresAt: number;
 }
@@ -63,12 +70,15 @@ export interface UiState {
   view: View;
   /** Bàn/bếp đang được bấm chọn để xem và nâng cấp. */
   inspectUid: string | null;
+  /** Phòng (khách sạn hoặc spa, theo tầng đang xem) đang được bấm chọn để xem / mở / nâng hạng. */
+  inspectRoomId: string | null;
   tab: Tab;
   mode: Mode;
   toast: { readonly message: string; readonly expiresAt: number } | null;
   floaters: Floater[];
+  /** Tiền phòng bay lên trên phòng vừa trả phòng. */
+  roomFloaters: RoomFloater[];
   account: { readonly username: string; readonly sync: SyncStatus };
-  drag: DragState | null;
   /** `null` khi trình duyệt không hỗ trợ toàn màn hình (ẩn nút). */
   fullscreen: boolean | null;
 }
@@ -85,11 +95,6 @@ export interface Regions {
   readonly modebar: HTMLElement;
   readonly panel: HTMLElement;
   readonly toast: HTMLElement;
-  /** Khung chứa cả hai cảnh; giữ biến CSS bầu trời (--darkness…) cho cả nội thất lẫn ngoại thất. */
-  readonly scene: HTMLElement;
-  readonly floorView: FloorView;
-  readonly exterior: ExteriorView;
-  readonly agentElements: Map<string, HTMLElement>;
 }
 
 export const TABS: readonly Tab[] = ['orders', 'staff', 'shop', 'menu'];
@@ -99,96 +104,12 @@ const TAB_LABELS: Readonly<Record<Tab, string>> = {
   shop: '🛒 Mua sắm',
   menu: '📜 Thực đơn',
 };
-/** Số hàng trên cùng được lát gạch bếp (chỉ để trang trí). */
-const KITCHEN_ROWS = 2;
 
 const KIND_LABELS: Readonly<Record<ItemKind, string>> = {
   table: 'Bàn ăn',
   stove: 'Bếp',
   decor: 'Trang trí',
 };
-
-/** Bầu trời ngoại cảnh: lớp màu ngày/ráng/đêm, sao, mặt trời, mặt trăng, mây, nhà phố xa. */
-export function skyMarkup(): string {
-  return `
-    <div class="sky__layer sky__layer--day"></div>
-    <div class="sky__layer sky__layer--glow"></div>
-    <div class="sky__layer sky__layer--night"></div>
-    <div class="sky__stars"></div>
-    <div class="sky__sun"><i class="sky__rays"></i></div>
-    <div class="sky__moon"></div>
-    <div class="sky__clouds">
-      <i class="sky-cloud" style="--top:12%;--size:1;--speed:95s;--delay:-20s"></i>
-      <i class="sky-cloud" style="--top:30%;--size:0.7;--speed:70s;--delay:-55s"></i>
-      <i class="sky-cloud" style="--top:6%;--size:0.55;--speed:120s;--delay:-90s"></i>
-      <i class="sky-cloud" style="--top:22%;--size:0.85;--speed:85s;--delay:-5s"></i>
-    </div>
-    ${skylineArt()}`;
-}
-
-/** Phần nội thất: tường trong nhà hàng + sàn (lưới ô) + lớp nhân vật. */
-export interface FloorView {
-  readonly floor: HTMLElement;
-  readonly wall: HTMLElement;
-  readonly grid: HTMLElement;
-  readonly agentLayer: HTMLElement;
-  /** Ô sàn theo thứ tự hàng: chỉ số = y * width + x. Được dựng lại khi mở rộng. */
-  readonly tiles: HTMLButtonElement[];
-  size: GridSize | null;
-}
-
-export function mountFloor(floor: HTMLElement): FloorView {
-  const wall = document.createElement('div');
-  wall.className = 'floor__wall';
-  wall.setAttribute('aria-hidden', 'true');
-  wall.innerHTML = `
-    <span class="wall__window"><i class="wall__cloud"></i><i class="wall__cloud wall__cloud--slow"></i></span>
-    <span class="wall__lamp"></span>
-    <span class="wall__sign">🍜 Nhà Hàng Vui Vẻ</span>
-    <span class="wall__lamp"></span>
-    <span class="wall__window"><i class="wall__cloud wall__cloud--slow"></i><i class="wall__cloud"></i></span>`;
-
-  const grid = document.createElement('div');
-  grid.className = 'floor__grid';
-  const agentLayer = document.createElement('div');
-  agentLayer.className = 'floor__agents';
-  const stage = document.createElement('div');
-  stage.className = 'floor__stage';
-  stage.append(grid, agentLayer);
-  floor.append(wall, stage);
-  return { floor, wall, grid, agentLayer, tiles: [], size: null };
-}
-
-/**
- * Dựng lại lưới ô khi kích thước sàn đổi (mở rộng nhà hàng). Trả về các ô mới thêm
- * (để chạy hiệu ứng), hoặc mảng rỗng nếu không đổi.
- */
-function syncFloorSize(view: FloorView, size: GridSize): HTMLButtonElement[] {
-  const previous = view.size;
-  if (previous && previous.width === size.width && previous.height === size.height) return [];
-  view.size = { ...size };
-  view.floor.style.setProperty('--cols', String(size.width));
-  view.floor.style.setProperty('--rows', String(size.height));
-  // Điện thoại: tường cao theo tỉ lệ chiều ngang (máy tính tính theo --tile trong CSS).
-  view.wall.style.aspectRatio = `${size.width} / 0.85`;
-
-  view.tiles.length = 0;
-  view.grid.replaceChildren();
-  const added: HTMLButtonElement[] = [];
-  for (let y = 0; y < size.height; y++) {
-    for (let x = 0; x < size.width; x++) {
-      const tile = document.createElement('button');
-      tile.type = 'button';
-      tile.dataset.action = 'tile';
-      tile.dataset.x = String(x);
-      tile.dataset.y = String(y);
-      view.grid.append(tile);
-      view.tiles.push(tile);
-      if (previous && (x >= previous.width || y >= previous.height)) added.push(tile);
-    }
-  }
-  return added;
-}
 
 const lastHtml = new WeakMap<Element, string>();
 
@@ -199,52 +120,15 @@ function patch(el: HTMLElement, html: string): void {
   el.innerHTML = html;
 }
 
-/** Đưa trạng thái bầu trời vào biến CSS; CSS lo vị trí mặt trời/trăng, màu trời, độ tối. */
-function applySky(floor: HTMLElement, sky: Sky): void {
-  const vars: Record<string, string> = {
-    '--darkness': sky.darkness.toFixed(3),
-    '--glow': sky.glow.toFixed(3),
-    '--sun-x': `${sky.sun.x.toFixed(2)}%`,
-    '--sun-y': `${sky.sun.y.toFixed(2)}%`,
-    '--moon-x': `${sky.moon.x.toFixed(2)}%`,
-    '--moon-y': `${sky.moon.y.toFixed(2)}%`,
-  };
-  for (const [name, value] of Object.entries(vars)) {
-    if (floor.style.getPropertyValue(name) !== value) floor.style.setProperty(name, value);
-  }
-  if (floor.dataset.time !== sky.time) floor.dataset.time = sky.time;
-  if (floor.dataset.phase !== sky.phase) floor.dataset.phase = sky.phase;
-}
-
 /**
- * Vẽ một khung hình. Trả về các ô sàn mới thêm (nếu nhà hàng vừa mở rộng) để chạy hiệu ứng.
- * Chỉ vẽ cảnh đang xem (nội thất hoặc ngoại thất); game vẫn chạy ở cả hai.
+ * Vẽ phần giao diện HTML (thanh trên, thanh chế độ, bảng điều khiển, thông báo).
+ * Cảnh nội/ngoại thất do Scene3D vẽ bằng Three.js.
  */
-export function render(regions: Regions, state: GameState, ui: UiState, sky: Sky = skyAt(Date.now())): HTMLButtonElement[] {
+export function render(regions: Regions, state: GameState, ui: UiState, sky: Sky = skyAt(Date.now())): void {
   patch(regions.topbar, renderTopBar(state, ui, sky));
   patch(regions.modebar, renderModeBar(state, ui));
-  applySky(regions.scene, sky);
-  if (regions.scene.dataset.view !== ui.view) regions.scene.dataset.view = ui.view;
-  const added = syncFloorSize(regions.floorView, state.size);
-  regions.exterior.renderSign(state.sign);
-  if (ui.view === 'interior') renderInterior(regions, state, ui);
-  else regions.exterior.render(state, ui);
   patch(regions.panel, renderPanel(state, ui));
   patch(regions.toast, ui.toast ? `<div class="toast" role="status">${esc(ui.toast.message)}</div>` : '');
-  return added;
-}
-
-function renderInterior(regions: Regions, state: GameState, ui: UiState): void {
-  const ctx: TileContext = { blocked: unreachableItems(state), pickups: pickupSpots(state) };
-  for (const tile of regions.floorView.tiles) {
-    const view = renderTile(state, ui, ctx, Number(tile.dataset.x), Number(tile.dataset.y));
-    patch(tile, view.html);
-    if (view.progress === undefined) tile.style.removeProperty('--progress');
-    else tile.style.setProperty('--progress', view.progress.toFixed(1));
-    if (tile.className !== view.className) tile.className = view.className;
-    if (tile.getAttribute('aria-label') !== view.label) tile.setAttribute('aria-label', view.label);
-  }
-  renderAgents(regions.floorView.agentLayer, state, regions.agentElements);
 }
 
 function renderBeauty(state: GameState): string {
@@ -267,8 +151,10 @@ function renderTopBar(state: GameState, ui: UiState, sky: Sky): string {
   return `
     <h1 class="brand">🍜 Nhà Hàng Vui Vẻ</h1>
     <nav class="view-switch" aria-label="Chế độ xem">
-      <button class="view-switch__btn" data-action="view" data-view="interior" aria-pressed="${ui.view === 'interior'}">🏠 Nội thất</button>
+      <button class="view-switch__btn" data-action="view" data-view="interior" aria-pressed="${ui.view === 'interior'}">🏠 Tầng 1</button>
       <button class="view-switch__btn" data-action="view" data-view="exterior" aria-pressed="${ui.view === 'exterior'}">🌆 Ngoại thất</button>
+      <button class="view-switch__btn" data-action="view" data-view="hotel" aria-pressed="${ui.view === 'hotel'}">🛏️ Tầng 2</button>
+      ${state.hotel ? `<button class="view-switch__btn" data-action="view" data-view="spa" aria-pressed="${ui.view === 'spa'}">💆 Tầng 3</button>` : ''}
     </nav>
     <div class="stats">
       ${skyChip}
@@ -281,6 +167,15 @@ function renderTopBar(state: GameState, ui: UiState, sky: Sky): string {
       <span class="stat stat--account" title="Tài khoản">👤 ${esc(ui.account.username)}
         <small class="sync sync--${ui.account.sync}">${SYNC_LABELS[ui.account.sync]}</small>
       </span>
+      ${
+        isUpperFloor(ui.view)
+          ? ''
+          : (() => {
+              const editing = ui.mode.kind === 'edit' || (ui.mode.kind === 'place' && ui.mode.fromEdit === true);
+              const label = editing ? 'Xong sắp xếp' : 'Sắp xếp nhà hàng';
+              return `<button class="btn ${editing ? '' : 'btn--ghost'}" data-action="toggle-edit" title="${label} (phím E)" aria-label="${label}" aria-pressed="${editing}">🛠️<span class="btn-label"> ${label}</span></button>`;
+            })()
+      }
       ${
         ui.fullscreen === null
           ? ''
@@ -297,16 +192,22 @@ function renderTopBar(state: GameState, ui: UiState, sky: Sky): string {
 
 function renderModeBar(state: GameState, ui: UiState): string {
   const { mode } = ui;
-  if (mode.kind === 'play') return renderInspectBar(state, ui);
+  if (mode.kind === 'play') {
+    if (ui.view === 'hotel') return renderHotelBar(state, ui.inspectRoomId);
+    if (ui.view === 'spa') return renderSpaBar(state, ui.inspectRoomId);
+    return renderInspectBar(state, ui);
+  }
   if (mode.kind === 'place') {
     const def = isExteriorId(mode.defId) ? getExteriorDef(mode.defId) : getItemDef(mode.defId);
     const where = isExteriorId(mode.defId)
       ? getExteriorDef(mode.defId).zone === 'wall'
         ? 'một ô trên tường mặt tiền'
         : 'một ô trên vỉa hè trước nhà hàng'
-      : 'ô trống';
+      : cellsOf(getItemDef(mode.defId)) > 1
+        ? 'ô trống (cần 2 ô liền nhau, tự xoay cho vừa)'
+        : 'ô trống';
     return `<span>Chọn ${where} để đặt <b>${def.emoji} ${esc(def.name)}</b> (${esc(formatNumber(def.price))} xu).</span>
-      <button class="btn btn--ghost" data-action="cancel-mode">Hủy</button>`;
+      <button class="btn btn--ghost" data-action="cancel-mode">${mode.fromEdit ? '← Quay lại sắp xếp' : 'Hủy'}</button>`;
   }
   const outside = mode.selectedUid ? state.exterior.find((e) => e.uid === mode.selectedUid) : undefined;
   if (outside) {
@@ -317,13 +218,21 @@ function renderModeBar(state: GameState, ui: UiState): string {
   }
   const selected = mode.selectedUid ? findItem(state, mode.selectedUid) : undefined;
   if (!selected) {
-    return `<span>🛠️ Sắp xếp: kéo thả đồ vật để di chuyển, thả lên đồ khác để đổi chỗ. Hoặc bấm chọn một món rồi bấm ô trống.</span>
+    return `<span>🛠️ Sắp xếp: bấm chọn một món (bàn, bếp, đồ trang trí), rồi bấm ô trống để dời tới đó. Mua thêm đồ ở tab 🛒 Mua sắm.</span>
       <button class="btn btn--ghost" data-action="cancel-mode">Xong</button>`;
   }
   const def = getItemDef(selected.defId);
-  return `<span>Đang chọn <b>${def.emoji} ${esc(def.name)}</b>: bấm ô trống để di chuyển.</span>
+  return `<span>Đang chọn <b>${def.emoji} ${esc(def.name)}</b>: bấm ô trống để di chuyển${canRotate(selected) ? ', phím R để xoay' : ''}.</span>
+    ${rotateButton(selected.uid, canRotate(selected))}
     <button class="btn btn--danger" data-action="sell">Bán (+${esc(formatNumber(sellPrice(def)))} xu)</button>
     <button class="btn btn--ghost" data-action="cancel-mode">Xong</button>`;
+}
+
+/** Nút xoay 90°: bàn đổi phía đặt ghế (khách ngồi quay mặt theo). */
+function rotateButton(uid: string, enabled: boolean): string {
+  return enabled
+    ? `<button class="btn btn--ghost" data-action="rotate" data-uid="${esc(uid)}" title="Xoay 90° (phím R)">↻ Xoay</button>`
+    : '';
 }
 
 /** Thanh thông tin khi đang chọn một bàn/bếp: công dụng hiện tại và nút nâng cấp. */
@@ -344,175 +253,9 @@ function renderInspectBar(state: GameState, ui: UiState): string {
     ? `<button class="btn" data-action="open-upgrade" data-uid="${esc(item.uid)}">⬆️ Nâng cấp</button>`
     : '<span class="lock">👑 Cao cấp nhất</span>';
   return `<span><b>${def.emoji} ${esc(def.name)}</b> · ${esc(itemPerks(def))}${extra ? ` · ${esc(extra)}` : ''}</span>
+    ${rotateButton(item.uid, canRotate(item))}
     ${upgrade}
     <button class="btn btn--ghost" data-action="close-inspect" aria-label="Bỏ chọn">✕</button>`;
-}
-
-interface TileView {
-  readonly className: string;
-  readonly html: string;
-  readonly label: string;
-  /**
-   * Tiến độ nấu 0–100, truyền qua biến CSS `--progress` thay vì nhúng vào HTML: nội dung ô
-   * giữ nguyên trong lúc nấu nên các hiệu ứng (khói, món nảy lên) không bị chạy lại.
-   */
-  readonly progress?: number;
-}
-
-interface TileContext {
-  /** Bàn/bếp bị chặn lối đi. */
-  readonly blocked: ReadonlySet<string>;
-  /** Ô lấy món phía trước bếp, phải để trống. */
-  readonly pickups: ReadonlySet<string>;
-}
-
-/** Ô đang được kéo tới có thả được không: thử dời thật (không lưu) để dùng đúng luật của game. */
-function dropClass(state: GameState, drag: DragState | null, x: number, y: number): string | null {
-  if (!drag?.over || drag.over.x !== x || drag.over.y !== y) return null;
-  return relocateItem(state, drag.uid, x, y).ok ? 'tile--drop-ok' : 'tile--drop-bad';
-}
-
-function renderTile(state: GameState, ui: UiState, ctx: TileContext, x: number, y: number): TileView {
-  const classes = ['tile', y < KITCHEN_ROWS ? 'tile--kitchen' : 'tile--dining'];
-  if ((x + y) % 2 === 1) classes.push('tile--alt');
-  const drop = dropClass(state, ui.drag, x, y);
-  if (drop) classes.push(drop);
-
-  if (isDoorTile(state.size, x, y)) {
-    classes.push('tile--door');
-    return { className: classes.join(' '), html: doorArt(), label: 'Cửa ra vào' };
-  }
-
-  const item = itemAt(state, x, y);
-  if (!item) {
-    const isTarget = ui.mode.kind === 'place' || (ui.mode.kind === 'edit' && ui.mode.selectedUid !== null);
-    if (isTarget) classes.push('tile--target');
-    const trash = trashAt(state, x, y);
-    const trashHtml = trash ? `<span class="tile__trash">${trashArt(trash.kind)}</span>` : '';
-    if (trash) classes.push('tile--has-trash');
-    const trashLabel = trash ? '. Có rác, bấm để nhặt' : '';
-    // Ô lấy món trước bếp: không vẽ gì riêng, chỉ ghi chú cho trình đọc màn hình.
-    if (ctx.pickups.has(tileKey({ x, y }))) {
-      return {
-        className: classes.join(' '),
-        html: trashHtml,
-        label: `Chỗ phục vụ lấy món (phía trước bếp)${trashLabel}`,
-      };
-    }
-    return { className: classes.join(' '), html: trashHtml, label: `Ô trống (${x + 1}, ${y + 1})${trashLabel}` };
-  }
-
-  if (ui.mode.kind === 'edit' && ui.mode.selectedUid === item.uid) classes.push('tile--selected');
-  if (ui.mode.kind !== 'place') classes.push('tile--movable');
-  if (ui.drag?.uid === item.uid) classes.push('tile--drag-source');
-  const view = renderItem(state, ui, item, getItemDef(item.defId));
-  classes.push(...view.classes);
-  // Bàn/bếp đang được chọn: hiện nút ⬆️ thay bằng đồ cao cấp hơn (hoặc 👑 nếu đã cao cấp nhất).
-  let upgradeHtml = '';
-  if (ui.mode.kind === 'play' && ui.inspectUid === item.uid) {
-    classes.push('tile--inspect');
-    upgradeHtml = upgradesFor(item.defId).length
-      ? `<span class="tile__upgrade" data-action="open-upgrade" data-uid="${esc(item.uid)}" title="Thay bằng loại cao cấp hơn">⬆️</span>`
-      : '<span class="tile__upgrade tile__upgrade--max" title="Đã là loại cao cấp nhất">👑</span>';
-  }
-  if (ctx.blocked.has(item.uid)) {
-    classes.push('tile--blocked');
-    return {
-      className: classes.join(' '),
-      html: `${view.html}<span class="tile__warn" title="Bị chặn lối đi">🚫</span>${upgradeHtml}`,
-      label: `${view.label}. Bị chặn lối đi, nhân viên và khách không tới được`,
-    };
-  }
-  return {
-    className: classes.join(' '),
-    html: view.html + upgradeHtml,
-    label: view.label,
-    ...(view.progress === undefined ? {} : { progress: view.progress }),
-  };
-}
-
-function renderItem(
-  state: GameState,
-  ui: UiState,
-  item: PlacedItem,
-  def: ItemDef,
-): { classes: string[]; html: string; label: string; progress?: number } {
-  const icon = itemArt(def.id);
-
-  switch (def.kind) {
-    case 'stove': {
-      const job = state.stoveJobs[item.uid];
-      const chef = chefPresentAt(state, item);
-      const ready = readyDishesAt(state, item.uid);
-      const readyBadge = ready.length
-        ? `<span class="tile__ready" title="Món chờ phục vụ lấy">${ready
-            .slice(0, 3)
-            .map((c) => (c.phase.kind === 'waiting' ? getDish(c.phase.dishId).emoji : ''))
-            .join('')}${ready.length > 3 ? `+${ready.length - 3}` : ''}</span>`
-        : '';
-      const readyLabel = ready.length ? `, ${ready.length} món chờ phục vụ lấy` : '';
-      // Đầu bếp đứng trong ô bếp, vẽ phía sau bếp.
-      const chefHtml = chef ? `<span class="stove__chef">${chefArt(chef.id)}</span>` : '';
-      const nameTag = chef ? `<span class="stove__name">${esc(chef.name)}</span>` : '';
-      const slowBadge = chef ? '' : '<span class="tile__slow" title="Không có đầu bếp: nấu chậm gấp đôi">🐢×2</span>';
-      const who = chef ? `${chef.name} đứng bếp` : 'không có đầu bếp, nấu chậm gấp đôi';
-      if (job) {
-        const dish = getDish(job.dishId);
-        const leftMs = job.remainingMs / (chef ? 1 : UNSTAFFED_COOK_RATE);
-        return {
-          classes: ['tile--stove', 'tile--cooking'],
-          html: `${chefHtml}${itemArt(def.id, { cooking: true })}<span class="steam"><i></i><i></i><i></i></span>
-            ${nameTag}${slowBadge}<span class="tile__badge">${dish.emoji}</span>
-            <span class="progress"><span></span></span>${readyBadge}`,
-          label: `${def.name}: ${who}, đang nấu ${dish.name}, còn ${formatDuration(leftMs)}${readyLabel}`,
-          progress: Math.min(100, Math.max(0, (1 - job.remainingMs / job.totalMs) * 100)),
-        };
-      }
-      return {
-        classes: ['tile--stove'],
-        html: `${chefHtml}${icon}${nameTag}${slowBadge}${readyBadge}`,
-        label: `${def.name}: ${who}, đang rảnh${readyLabel}`,
-      };
-    }
-    case 'table': {
-      const floaters = ui.floaters
-        .filter((f) => f.tableUid === item.uid)
-        .map((f) => `<span class="floater">+${esc(f.amount)}<span class="floater__coin">🪙</span></span>`)
-        .join('');
-      // Ghế tựa sau bàn; khách đang gọi món/ăn ngồi trên ghế, bàn vẽ đè phía trước che phần chân.
-      const chair = `<span class="table__chair">${chairArt(def.id)}</span>`;
-      const guest = state.customers.find(
-        (c) => c.tableUid === item.uid && (c.phase.kind === 'waiting' || c.phase.kind === 'eating'),
-      );
-      const bill = state.bills[item.uid];
-      if (bill !== undefined) {
-        return {
-          classes: ['tile--table', 'tile--dirty'],
-          html: `${chair}${icon}${dirtyDishesArt()}<span class="tile__hint">💰${bill}</span>${floaters}`,
-          label: `${def.name}: bàn bẩn, ${bill} xu chờ nhận. Bấm để tự dọn`,
-        };
-      }
-      if (guest && (guest.phase.kind === 'waiting' || guest.phase.kind === 'eating')) {
-        const dish = getDish(guest.phase.dishId);
-        const eating = guest.phase.kind === 'eating';
-        const impatient = guest.phase.kind === 'waiting' && guest.phase.patienceMs < IMPATIENT_MS;
-        const bubble = eating ? '😋' : `${impatient ? '😤' : '💭'}${dish.emoji}`;
-        const classes = ['tile--table', 'tile--occupied'];
-        if (eating) classes.push('tile--eating');
-        if (impatient) classes.push('tile--impatient');
-        return {
-          classes,
-          html: `${chair}<span class="table__guest">${customerSeatedArt(guest.id)}</span>${icon}
-            ${eating ? `<span class="table__dish">${dish.emoji}</span>` : ''}
-            <span class="table__bubble">${bubble}</span>${floaters}`,
-          label: eating ? `${def.name}: khách đang ăn ${dish.name}` : `${def.name}: khách đang chờ ${dish.name}`,
-        };
-      }
-      return { classes: ['tile--table'], html: `${chair}${icon}${floaters}`, label: def.name };
-    }
-    case 'decor':
-      return { classes: [], html: icon, label: def.name };
-  }
 }
 
 function renderPanel(state: GameState, ui: UiState): string {
@@ -522,7 +265,7 @@ function renderPanel(state: GameState, ui: UiState): string {
   ).join('');
 
   const body = {
-    orders: renderOrdersTab,
+    orders: ui.view === 'hotel' ? renderHotelOverview : ui.view === 'spa' ? renderSpaOverview : renderOrdersTab,
     staff: renderStaffTab,
     shop: renderShopTab,
     menu: renderMenuTab,
@@ -590,12 +333,9 @@ function renderOrdersTab(state: GameState, ui: UiState): string {
         <li>Khách chờ quá lâu sẽ bỏ về 😠: mua thêm bếp và thuê đầu bếp (chỉ thuê được khi còn bếp trống).</li>
         <li>Lên cấp để mở món mới đắt tiền hơn. Mua đồ trang trí ✨ để khách tới nhanh và boa nhiều.</li>
         <li>Khách hay để lại rác 🗑️ làm giảm độ đẹp. Thuê nhân viên vệ sinh 🧹, hoặc bấm vào rác để tự nhặt.</li>
-        <li>Kéo thả đồ vật bất cứ lúc nào để sắp xếp lại; thả lên đồ khác để đổi chỗ. Nhớ chừa lối đi (đồ bị chặn sẽ hiện 🚫).</li>
+        <li>Bấm 🛠️ Sắp xếp nhà hàng (phím E) trên thanh trên cùng: chọn đồ rồi bấm ô trống để dời, mua thêm đồ ngay khi đang sắp xếp. Nhớ chừa lối đi (đồ bị chặn sẽ hiện 🚫).</li>
       </ol>
     </details>
-    <div class="actions">
-      <button class="btn btn--ghost" data-action="toggle-edit">🛠️ Sắp xếp nhà hàng</button>
-    </div>
     <h2>Lưu trữ</h2>
     <p class="muted">Tiến trình tự lưu theo tài khoản <b>${esc(ui.account.username)}</b>: đăng nhập ở máy nào cũng chơi tiếp được. Có thể tải file lưu về để sao lưu thêm.</p>
     <div class="actions">
@@ -632,7 +372,7 @@ function describeStaff(member: Staff, state: GameState): string {
 
 function renderStaffTab(state: GameState): string {
   const limit = maxStaff(state);
-  const full = state.staff.length >= limit;
+  const full = staffCount(state) >= limit;
 
   const noFreeStove = state.staff.filter((s) => s.role === 'chef').length >= itemsOfKind(state, 'stove').length;
   const hire = STAFF_ROLES.map((role) => {
@@ -660,11 +400,13 @@ function renderStaffTab(state: GameState): string {
     .join('');
 
   return `
-    <h2>Thuê nhân viên <small class="muted">(${state.staff.length}/${limit})</small></h2>
+    <h2>Thuê nhân viên <small class="muted">(${staffCount(state)}/${limit})</small></h2>
     ${full ? '<p class="muted">Đã đủ người cho cấp hiện tại. Lên cấp để thuê thêm.</p>' : ''}
     <ul class="card-list">${hire}</ul>
     <h2>Nhân viên hiện có</h2>
-    ${roster ? `<ul class="card-list">${roster}</ul>` : '<p class="muted">Chưa có nhân viên nào.</p>'}`;
+    ${roster ? `<ul class="card-list">${roster}</ul>` : '<p class="muted">Chưa có nhân viên nào.</p>'}
+    ${renderHotelStaff(state)}
+    ${renderSpaStaff(state)}`;
 }
 
 function renderSignCard(state: GameState): string {
@@ -727,10 +469,12 @@ function renderExteriorShop(state: GameState): string {
 }
 
 function renderShopTab(state: GameState, ui: UiState): string {
+  if (ui.view === 'hotel') return renderHotelShop(state);
+  if (ui.view === 'spa') return renderSpaShop(state);
   if (ui.view === 'exterior') {
     return `<p class="muted">🌆 Đồ trang trí ngoại thất làm nhà hàng đẹp hơn ✨, khách tới đông hơn.</p>
       ${renderExteriorShop(state)}${renderSignCard(state)}
-      <p class="muted">Muốn mua bàn, bếp, mở rộng nhà hàng? Chuyển sang <button class="link-btn" data-action="view" data-view="interior">🏠 Nội thất</button>.</p>`;
+      <p class="muted">Muốn mua bàn, bếp, mở rộng nhà hàng? Chuyển sang <button class="link-btn" data-action="view" data-view="interior">🏠 Tầng 1</button>.</p>`;
   }
   return renderExpansionCard(state) + renderInteriorShop(state) +
     `<p class="muted">Muốn trang trí mặt tiền, đổi biển hiệu? Chuyển sang <button class="link-btn" data-action="view" data-view="exterior">🌆 Ngoại thất</button>.</p>`;
@@ -748,7 +492,9 @@ function renderInteriorShop(state: GameState): string {
             item.kind === 'stove'
               ? `${itemPerks(item)} · cần ô trống phía trước`
               : item.kind === 'table'
-                ? itemPerks(item)
+                ? cellsOf(item) > 1
+                  ? `💑 2 khách ngồi cạnh nhau · chiếm 2 ô · ${itemPerks(item)}`
+                  : itemPerks(item)
                 : `✨ +${item.beauty}`;
           const action = locked
             ? `<span class="lock">🔒 Cấp ${item.unlockLevel}</span>`

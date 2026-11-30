@@ -3,6 +3,7 @@ import { STAFF_DEFS } from '../data';
 import { findPath, type Point } from '../grid';
 import {
   blockedTiles,
+  canCollectTable,
   findItem,
   freeStoves,
   isChefAtStation,
@@ -135,7 +136,7 @@ function assignWaiter(state: GameState, waiter: Waiter): void {
 
   // Dọn bàn: bước hẳn vào ô bàn (đứng sau bàn) chứ không đứng ở ô bên cạnh.
   const dirtyTables = itemsOfKind(state, 'table').filter(
-    (table) => state.bills[table.uid] !== undefined && !waiterCleaning(state, table.uid),
+    (table) => canCollectTable(state, table.uid) && !waiterCleaning(state, table.uid),
   );
   const route = nearestRoute(state, waiter.pos, dirtyTables, 'enter');
   if (!route) return;

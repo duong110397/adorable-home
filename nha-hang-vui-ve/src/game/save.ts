@@ -1,11 +1,15 @@
 import { BASE_SPAWN_MS, MAX_TRASH } from './config';
-import { getDish, getItemDef, isDishId, isItemId, STAFF_NAMES, type ItemKind } from './data';
+import { cellsOf, getDish, getItemDef, isDishId, isItemId, STAFF_NAMES, type ItemKind } from './data';
 import { BASE_GRID, doorOf, isDoorTile, isInside, MAX_GRID, type GridSize, type Point } from './grid';
 import { isExteriorId, isValidSlot, zoneOf, type PlacedExterior } from './exterior';
+import { footprintError, occupiedTiles } from './footprint';
+import { readHotel } from './hotel/save';
+import { readSpa } from './spa/save';
 import { readSign } from './sign';
 import { relocateInvalidStoves } from './stations';
 import {
   SAVE_VERSION,
+  isRotation,
   type Customer,
   type CustomerPhase,
   type GameState,
@@ -74,7 +78,7 @@ const TRASH_KINDS: readonly TrashKind[] = ['paper', 'peel', 'spill', 'can'];
 /** Rác chỉ được nằm trên ô trống hợp lệ, mỗi ô một mẩu, tối đa MAX_TRASH. */
 function readTrash(raw: unknown, items: readonly PlacedItem[], size: GridSize): Trash[] {
   if (!Array.isArray(raw)) return [];
-  const occupied = new Set(items.map((i) => `${i.x},${i.y}`));
+  const occupied = occupiedTiles(items);
   const seen = new Set<string>();
   const trash: Trash[] = [];
   for (const v of raw) {
@@ -260,13 +264,14 @@ function readStaff(raw: unknown[], stoves: ReadonlySet<string>, seen: Set<string
 
 function readCustomers(
   raw: unknown[],
-  tables: ReadonlySet<string>,
+  tables: ReadonlyMap<string, number>,
   stoves: ReadonlySet<string>,
   seen: Set<string>,
   size: GridSize,
 ): Customer[] {
   const customers: Customer[] = [];
-  const seatedTables = new Set<string>();
+  // Mỗi ghế (bàn:chỗ) chỉ một khách đang ngồi; bàn đơn có 1 ghế, bàn đôi 2 ghế.
+  const takenSeats = new Set<string>();
   for (const v of raw) {
     if (!isRecord(v) || !isString(v.id) || seen.has(v.id) || !isString(v.tableUid) || !tables.has(v.tableUid)) continue;
     if (!isCustomerPhase(v.phase)) continue;
@@ -275,18 +280,22 @@ function readCustomers(
       v.phase.kind === 'waiting' && v.phase.readyAt !== null && !stoves.has(v.phase.readyAt)
         ? { ...v.phase, readyAt: null }
         : v.phase;
+    const seat = v.seat === 1 && (tables.get(v.tableUid) ?? 1) > 1 ? 1 : 0;
     const seated = v.phase.kind !== 'leaving';
-    if (seated && seatedTables.has(v.tableUid)) continue;
-    if (seated) seatedTables.add(v.tableUid);
+    const seatKey = `${v.tableUid}:${seat}`;
+    if (seated && takenSeats.has(seatKey)) continue;
+    if (seated) takenSeats.add(seatKey);
     seen.add(v.id);
-    customers.push({
+    const customer: Customer = {
       id: v.id,
       avatar: isString(v.avatar) ? v.avatar : '🧑',
       tableUid: v.tableUid,
       pos: readPos(v.pos, size),
       path: readPath(v.path),
       phase,
-    });
+    };
+    if (seat === 1) customer.seat = 1;
+    customers.push(customer);
   }
   return customers;
 }
@@ -317,14 +326,15 @@ function repair(v: UnknownRecord, now: number): GameState | null {
   const size = readSize(v.size);
   const items: PlacedItem[] = [];
   const uids = new Set<string>();
-  const positions = new Set<string>();
   for (const raw of v.items) {
-    if (!isPlacedItem(raw) || !isInside(size, raw.x, raw.y) || isDoorTile(size, raw.x, raw.y)) continue;
-    const pos = `${raw.x},${raw.y}`;
-    if (uids.has(raw.uid) || positions.has(pos)) continue;
+    if (!isPlacedItem(raw) || uids.has(raw.uid)) continue;
+    const item: PlacedItem = { uid: raw.uid, defId: raw.defId, x: raw.x, y: raw.y };
+    // Hướng xoay sai/thiếu thì coi như chưa xoay (bếp không xoay).
+    if (isRotation(raw.rotation) && raw.rotation !== 0 && getItemDef(raw.defId).kind !== 'stove') item.rotation = raw.rotation;
+    // Mọi ô (đồ 2 ô có 2 ô) phải trong sàn, không chắn cửa, không đè đồ đã đọc.
+    if (footprintError(size, items, item)) continue;
     uids.add(raw.uid);
-    positions.add(pos);
-    items.push({ uid: raw.uid, defId: raw.defId, x: raw.x, y: raw.y });
+    items.push(item);
   }
 
   // Bố cục cũ có thể đặt bếp sát tường (không còn chỗ cho đầu bếp đứng phía sau).
@@ -339,6 +349,8 @@ function repair(v: UnknownRecord, now: number): GameState | null {
   const uidsOfKind = (kind: ItemKind) => new Set([...kindOf].filter(([, k]) => k === kind).map(([uid]) => uid));
   const tables = uidsOfKind('table');
   const stoves = uidsOfKind('stove');
+  // Bàn → số ghế (bàn đôi 2 ghế).
+  const tableSeats = new Map(items.filter((i) => tables.has(i.uid)).map((i) => [i.uid, cellsOf(getItemDef(i.defId))] as const));
 
   const bills: Record<string, number> = {};
   if (isRecord(v.bills)) {
@@ -349,9 +361,12 @@ function repair(v: UnknownRecord, now: number): GameState | null {
 
   const seenAgentIds = new Set<string>();
   const staff = readStaff(Array.isArray(v.staff) ? v.staff : [], stoves, seenAgentIds, size);
-  const customers = readCustomers(Array.isArray(v.customers) ? v.customers : [], tables, stoves, seenAgentIds, size);
+  const customers = readCustomers(Array.isArray(v.customers) ? v.customers : [], tableSeats, stoves, seenAgentIds, size);
   const stoveJobs = readStoveJobs(v.stoveJobs, stoves, customers);
   const exterior = readExterior(v.exterior, size.width, uids);
+  const hotel = readHotel(v.hotel, size, seenAgentIds);
+  // Tầng 3 chỉ có khi đã có tầng 2.
+  const spa = hotel ? readSpa(v.spa, size, seenAgentIds) : null;
   nextUid = Math.max(nextUid, ...[...seenAgentIds].map((id) => uidNumber(id) + 1), ...exterior.map((e) => uidNumber(e.uid) + 1));
 
   return {
@@ -371,6 +386,8 @@ function repair(v: UnknownRecord, now: number): GameState | null {
     servedTotal: isNonNegativeInt(v.servedTotal) ? v.servedTotal : 0,
     sign: readSign(v.sign),
     exterior,
+    hotel,
+    spa,
   };
 }
 
@@ -389,6 +406,8 @@ export function parseGameState(value: unknown, now: number = Date.now()): GameSt
   if (current.version === 6) current = { ...current, version: 7 };
   // v8 thêm kích thước sàn và đồ ngoại thất: bản cũ dùng mặc định (readSize/readExterior tự điền).
   if (current.version === 7) current = { ...current, version: 8 };
+  // v9 thêm tầng 2 khách sạn: bản cũ là chưa xây (readHotel trả về null).
+  if (current.version === 8) current = { ...current, version: 9 };
   if (current.version !== SAVE_VERSION) return null;
   return repair(current, now);
 }
